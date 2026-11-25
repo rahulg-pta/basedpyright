@@ -1164,6 +1164,11 @@ function printObjectTypeForClassInternal(
         return `${objName}[${[elementText, axesArray.ndimText].filter((text) => text).join(', ')}]`;
     }
 
+    // A tensor with a shape comment prints it: Tensor[B T V].
+    if (type.priv.tensorShape !== undefined) {
+        return `${objName}[${type.priv.tensorShape}]`;
+    }
+
     // An nn.ModuleList built from modules prints their type: ModuleList[Block].
     if (type.priv.torchModuleListElement && ClassType.isTorchModuleList(type)) {
         const elementText = printTypeInternal(

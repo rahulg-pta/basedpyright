@@ -887,6 +887,12 @@ export interface ClassDetailsPriv {
     // this rather than Module. Part of the type's identity, like known entries.
     torchModuleListElement?: Type | undefined;
 
+    // A torch.Tensor (or subclass) instance's shape, from a shape comment
+    // (`x = f()  # [B T]`, see ShapeComment): the text inside the brackets, as written.
+    // Display only: it prints as Tensor[B T] and is part of the type's identity, but
+    // assignability ignores it and operations on the tensor give a plain Tensor.
+    tensorShape?: string | undefined;
+
     // A numpy ndarray of matplotlib Axes from plt.subplots(3, 1) or fig.subplots(2, 3), or
     // its .flat (a numpy flatiter): the Axes type and the number of dimensions (1 or 2;
     // always 1 for a flatiter). Indexing to an element or iterating it gives Axes rather
@@ -1154,6 +1160,21 @@ export namespace ClassType {
         return newClassType;
     }
 
+    // torch.Tensor or a subclass of it (nn.Parameter): these take shape comments.
+    export function isTorchTensor(classType: ClassType): boolean {
+        return classType.shared.mro.some(
+            (mroClass) =>
+                isClass(mroClass) &&
+                (mroClass.shared.fullName === 'torch._tensor.Tensor' || mroClass.shared.fullName === 'torch.Tensor')
+        );
+    }
+
+    export function cloneForTensorShape(classType: ClassType, shape: string | undefined): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorShape = shape;
+        return newClassType;
+    }
+
     export function cloneForTorchSequentialModules(classType: ClassType, modules: Type[]): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.torchSequentialModules = modules;
@@ -1167,6 +1188,11 @@ export namespace ClassType {
         options: TypeSameOptions = {},
         recursionCount = 0
     ): boolean {
+        // A tensor's shape counts as well.
+        if (type1.priv.tensorShape !== type2.priv.tensorShape) {
+            return false;
+        }
+
         // An nn.Sequential's modules and an nn.ModuleList's module type count as well.
         const modules1 = type1.priv.torchSequentialModules;
         const modules2 = type2.priv.torchSequentialModules;

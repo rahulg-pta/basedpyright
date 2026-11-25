@@ -389,6 +389,14 @@ test('calling a torch nn.Module checks the call against its forward', () => {
     validateResults(analysisResults, 2);
 });
 
+test('a shape comment gives tensors a shape: x = f()  # [B T]', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_moduledict'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_moduledict/tensor_shapes.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('plt.subplots(n, m) with a known shape gives an array of Axes', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.defaultPythonVersion = pythonVersion3_14;

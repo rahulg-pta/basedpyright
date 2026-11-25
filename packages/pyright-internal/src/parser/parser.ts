@@ -43,6 +43,7 @@ import {
     AssertNode,
     AssignmentExpressionNode,
     AssignmentNode,
+    ShapeComment,
     AugmentedAssignmentNode,
     AwaitNode,
     BinaryOperationNode,
@@ -167,6 +168,7 @@ interface SubscriptListResult {
 
 const commentRegEx = /^(\s*#\s*type:\s*)([^\r\n]*)/;
 const ignoreCommentRegEx = /^ignore(\s|\[|$)/;
+const shapeCommentRegEx = /^[ \t\f]*#[ \t]*(each[ \t]+)?\[([^\]\r\n]*)\]/;
 
 export class ParseOptions {
     isStubFile: boolean;
@@ -3249,6 +3251,19 @@ export class Parser {
             }
         }
 
+        // A shape comment after the line's last assignment or variable annotation.
+        const lastStatement = statement.d.statements[statement.d.statements.length - 1];
+        if (
+            lastStatement &&
+            (lastStatement.nodeType === ParseNodeType.Assignment ||
+                lastStatement.nodeType === ParseNodeType.TypeAnnotation)
+        ) {
+            const shapeComment = this._getShapeComment();
+            if (shapeComment) {
+                lastStatement.d.shapeComment = shapeComment;
+            }
+        }
+
         if (!this._consumeTokenIfType(TokenType.NewLine)) {
             this._addSyntaxError(LocMessage.expectedNewlineOrSemicolon(), this._peekToken());
         }
@@ -5077,6 +5092,24 @@ export class Parser {
             0,
             /* comments */ undefined
         );
+    }
+
+    // The comment between the last token and the next one, if it starts with a
+    // bracket: `# [B T]` or `# each [B, T]`.
+    private _getShapeComment(): ShapeComment | undefined {
+        if (this._tokenIndex === 0) {
+            return undefined;
+        }
+
+        const curToken = this._tokenizerOutput!.tokens.getItemAt(this._tokenIndex - 1);
+        const nextToken = this._tokenizerOutput!.tokens.getItemAt(this._tokenIndex);
+        const interTokenContents = this._fileContents!.slice(curToken.start + curToken.length, nextToken.start);
+        const match = interTokenContents.match(shapeCommentRegEx);
+        if (!match) {
+            return undefined;
+        }
+
+        return { shape: match[2].trim(), each: !!match[1] };
     }
 
     private _parseVariableTypeAnnotationComment(): ExpressionNode | undefined {

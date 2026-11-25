@@ -418,6 +418,13 @@ import {
     UniqueSignatureTracker,
     validateTypeVarDefault,
 } from './typeUtils';
+import {
+    applyShapeComment,
+    applyTensorShape,
+    getParamShapeFromDocstring,
+    getShapeCommentForTarget,
+    removeTensorShapes,
+} from './tensorShapes';
 import { Commands } from '../commands/commands';
 import { moduleIsInList } from './pythonPathUtils';
 import { deprecatedAliases, DeprecatedForm, deprecatedSpecialForms } from './deprecatedSymbols';
@@ -16251,7 +16258,9 @@ export function createTypeEvaluator(
             )
         );
         const valueTypes = valueTypeResults.map((t) =>
-            stripTypeForm(convertSpecialFormToRuntimeValue(stripLiteralValue(t.type), flags, !hasExpectedType))
+            removeTensorShapes(
+                stripTypeForm(convertSpecialFormToRuntimeValue(stripLiteralValue(t.type), flags, !hasExpectedType))
+            )
         );
 
         if (keyTypes.length > 0) {
@@ -16849,7 +16858,7 @@ export function createTypeEvaluator(
             }
         });
 
-        entryTypes = entryTypes.map((t) => stripLiteralValue(t));
+        entryTypes = entryTypes.map((t) => removeTensorShapes(stripLiteralValue(t)));
 
         let inferredEntryType: Type = hasExpectedType ? AnyType.create() : UnknownType.create();
         if (entryTypes.length > 0) {
@@ -17311,7 +17320,7 @@ export function createTypeEvaluator(
             typeErrors = true;
         }
 
-        let elementType = elementTypeResult.type;
+        let elementType = removeTensorShapes(elementTypeResult.type);
         if (!expectedEntryType || !containsLiteralType(expectedEntryType)) {
             elementType = stripLiteralValue(elementType);
         }
@@ -19341,6 +19350,11 @@ export function createTypeEvaluator(
             }
         }
 
+        // A shape comment (`x = f()  # [B T]`) gives the assigned tensors that shape.
+        if (node.d.shapeComment) {
+            rightHandType = applyShapeComment(rightHandType, node.d.shapeComment);
+        }
+
         assignTypeToExpression(
             node.d.leftExpr,
             { type: rightHandType, isIncomplete },
@@ -21255,6 +21269,12 @@ export function createTypeEvaluator(
                         annotatedType = UnknownType.create();
                     } else {
                         annotatedType = getTypeOfParamAnnotation(paramTypeNode, param.d.category);
+
+                        // A docstring line `name: [shape]` gives a tensor parameter that shape.
+                        const paramShape = getParamShapeFromDocstring(param);
+                        if (paramShape !== undefined) {
+                            annotatedType = applyTensorShape(annotatedType, paramShape);
+                        }
                     }
 
                     if (annotatedType) {
@@ -25011,6 +25031,12 @@ export function createTypeEvaluator(
                 if (typeAnnotationNode) {
                     let declaredType = getTypeOfParamAnnotation(typeAnnotationNode, declaration.node.d.category);
 
+                    // A docstring line `name: [shape]` gives a tensor parameter that shape.
+                    const paramShape = getParamShapeFromDocstring(declaration.node);
+                    if (paramShape !== undefined) {
+                        declaredType = applyTensorShape(declaredType, paramShape);
+                    }
+
                     const liveTypeVarScopes = getTypeVarScopesForNode(declaration.node);
                     declaredType = makeTypeVarsBound(declaredType, liveTypeVarScopes);
 
@@ -25081,6 +25107,12 @@ export function createTypeEvaluator(
 
                         if (isClassInstance(declaredType) && ClassType.isBuiltIn(declaredType, 'TypeAlias')) {
                             return { type: undefined, isTypeAlias: true };
+                        }
+
+                        // A shape comment on the annotation (`logits: Tensor  # [B, T, V]`).
+                        const shapeComment = getShapeCommentForTarget(declaration.node);
+                        if (shapeComment) {
+                            declaredType = applyShapeComment(declaredType, shapeComment);
                         }
 
                         return { type: declaredType };

@@ -1054,7 +1054,18 @@ export interface AssignmentNode extends ParseNodeBase<ParseNodeType.Assignment> 
         rightExpr: ExpressionNode;
         annotationComment?: ExpressionNode | undefined;
         chainedAnnotationComment?: ExpressionNode | undefined;
+
+        // A tensor shape comment at the end of the statement's line: `x = f()  # [B T]`.
+        shapeComment?: ShapeComment | undefined;
     };
+}
+
+// A comment that starts with a bracket after an assignment or a variable annotation
+// (`# [B, T, E]`, `# each [B T]`) gives the assigned tensors that shape: the text
+// inside the brackets, kept as written. `each` gives every element of a tuple the shape.
+export interface ShapeComment {
+    shape: string;
+    each: boolean;
 }
 
 export namespace AssignmentNode {
@@ -1211,6 +1222,9 @@ export interface TypeAnnotationNode extends ParseNodeBase<ParseNodeType.TypeAnno
     d: {
         valueExpr: ExpressionNode;
         annotation: ExpressionNode;
+
+        // A tensor shape comment at the end of the line: `logits: Tensor  # [B, T, V]`.
+        shapeComment?: ShapeComment | undefined;
     };
 }
 
