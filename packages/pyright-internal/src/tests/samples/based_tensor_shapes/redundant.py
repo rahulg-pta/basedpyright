@@ -1,0 +1,14 @@
+# reportRedundantShapeComment: a trailing shape comment the fork works out anyway.
+import torch
+
+B, T, V = 2, 6, 11
+logits = torch.randn(B, T, V)  # [B, T, V]
+probs = logits.log_softmax(-1)  # [B, T, V]
+spaced = logits.exp()  # [B T V]
+last = logits[:, -1]  # [B, V]
+wrong = logits.sum(-1)  # [B, T, V]
+unknown = logits[logits > 0]  # [K]
+pair_a, pair_b = logits[0], logits[1]  # each [T, V]
+pos_a, pos_b = logits, logits[0]  # [B, T, V], [T, V]
+gen_a, gen_b = (t for t in logits[:2])  # each [T, V]
+marker = logits.exp()  # [?]

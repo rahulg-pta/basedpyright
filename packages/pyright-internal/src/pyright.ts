@@ -35,7 +35,12 @@ import { maxSourceFileSize } from './analyzer/sourceFile';
 import { SourceFileInfo } from './analyzer/sourceFileInfo';
 import { initializeDependencies } from './common/asyncInitialization';
 import { ChokidarFileWatcherProvider } from './common/chokidarFileWatcherProvider';
-import { CommandLineOptions as PyrightCommandLineOptions } from './common/commandLineOptions';
+import {
+    CommandLineOptions as PyrightCommandLineOptions,
+    DiagnosticSeverityOverrides,
+    DiagnosticSeverityOverridesMap,
+    getDiagnosticSeverityOverrides,
+} from './common/commandLineOptions';
 import { ConsoleInterface, LogLevel, StandardConsole, StderrConsole } from './common/console';
 import { fail } from './common/debug';
 import { createDeferred, Deferred } from './common/deferred';
@@ -183,6 +188,7 @@ async function processArgs(): Promise<ExitStatus> {
         { name: 'writebaseline', type: Boolean },
         { name: 'baselinemode', type: String },
         { name: 'project', alias: 'p', type: String },
+        { name: 'rule', type: String, lazyMultiple: true },
         { name: 'pythonpath', type: String },
         { name: 'pythonplatform', type: String },
         { name: 'pythonversion', type: String },
@@ -416,6 +422,25 @@ async function processArgs(): Promise<ExitStatus> {
 
     if (args.skipunannotated) {
         options.configSettings.analyzeUnannotatedFunctions = false;
+    }
+
+    // --rule reportRedundantShapeComment=information: a rule's level for this run, over the
+    // config file's.
+    if (args.rule !== undefined) {
+        const levels: string[] = getDiagnosticSeverityOverrides();
+        const overrides: DiagnosticSeverityOverridesMap = {};
+        for (const ruleArg of args.rule as string[]) {
+            const [name, level] = ruleArg.split('=');
+            if (!name || !level || !levels.includes(level)) {
+                console.error(`'${ruleArg}' is not a valid --rule: use <ruleName>=<${levels.join('|')}>`);
+                return ExitStatus.ParameterError;
+            }
+            overrides[name] = level as DiagnosticSeverityOverrides;
+        }
+        options.configSettings.diagnosticSeverityOverrides = {
+            ...options.configSettings.diagnosticSeverityOverrides,
+            ...overrides,
+        };
     }
 
     if (args.verbose) {
@@ -1287,6 +1312,7 @@ function printUsage() {
             '  --pythonplatform <PLATFORM>        Analyze for a specific platform (Darwin, Linux, Windows, iOS, Android)\n' +
             '  --pythonpath <FILE>                Path to the Python interpreter\n' +
             '  --pythonversion <VERSION>          Analyze for a specific version (3.3, 3.4, etc.)\n' +
+            '  --rule <RULE>=<LEVEL>              Set a rule\'s level for this run (repeatable)\n' +
             '  --skipunannotated                  Skip analysis of functions with no type annotations\n' +
             '  --stats                            Print detailed performance stats\n' +
             '  -t,--typeshedpath <DIRECTORY>      Use typeshed type stubs at this location\n' +

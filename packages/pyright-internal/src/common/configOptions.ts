@@ -394,6 +394,9 @@ export interface DiagnosticRuleSet {
     // Report cases where a simple expression result is not used in any way.
     reportUnusedExpression: DiagnosticLevel;
 
+    // A trailing tensor shape comment the fork works out anyway (`# [B, T]`)?
+    reportRedundantShapeComment: DiagnosticLevel;
+
     // Report cases where the removal of a "# type: ignore" or "# pyright: ignore"
     // comment would have no effect.
     reportUnnecessaryTypeIgnoreComment: DiagnosticLevel;
@@ -550,6 +553,7 @@ export function getDiagLevelDiagnosticRules() {
         DiagnosticRule.reportUnusedCoroutine,
         DiagnosticRule.reportUnusedExcept,
         DiagnosticRule.reportUnusedExpression,
+        DiagnosticRule.reportRedundantShapeComment,
         DiagnosticRule.reportUnnecessaryTypeIgnoreComment,
         DiagnosticRule.reportMatchNotExhaustive,
         DiagnosticRule.reportUnreachable,
@@ -687,6 +691,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedCoroutine: 'none',
         reportUnusedExcept: 'hint',
         reportUnusedExpression: 'none',
+        reportRedundantShapeComment: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -807,6 +812,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedCoroutine: 'error',
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'warning',
+        reportRedundantShapeComment: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -928,6 +934,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedCoroutine: 'error',
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'warning',
+        reportRedundantShapeComment: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -1048,6 +1055,7 @@ export const getRecommendedDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedCoroutine: 'warning',
     reportUnusedExcept: 'error',
     reportUnusedExpression: 'warning',
+    reportRedundantShapeComment: 'none',
     reportUnnecessaryTypeIgnoreComment: 'warning',
     reportMatchNotExhaustive: 'warning',
     reportImplicitOverride: 'warning',
@@ -1165,6 +1173,7 @@ export const getAllDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedCoroutine: 'error',
     reportUnusedExcept: 'error',
     reportUnusedExpression: 'error',
+    reportRedundantShapeComment: 'none',
     reportUnnecessaryTypeIgnoreComment: 'error',
     reportMatchNotExhaustive: 'error',
     reportImplicitOverride: 'error',
@@ -1283,6 +1292,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedCoroutine: 'error',
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'error',
+        reportRedundantShapeComment: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'error',
         reportUnreachable: 'hint',

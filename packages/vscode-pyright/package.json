@@ -1544,6 +1544,23 @@
                                 false
                             ]
                         },
+                        "reportRedundantShapeComment": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ],
+                            "description": "Diagnostics for tensor shape comments that the checker works out anyway.",
+                            "default": "none",
+                            "enum": [
+                                "none",
+                                "hint",
+                                "information",
+                                "warning",
+                                "error",
+                                true,
+                                false
+                            ]
+                        },
                         "reportUnnecessaryTypeIgnoreComment": {
                             "type": [
                                 "string",

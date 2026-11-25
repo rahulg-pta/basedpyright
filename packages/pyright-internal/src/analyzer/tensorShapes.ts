@@ -13,6 +13,7 @@
 import {
     ArgCategory,
     ArgumentNode,
+    AssignmentNode,
     CallNode,
     ExpressionNode,
     FunctionNode,
@@ -27,8 +28,8 @@ import {
 import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
-import { ClassType, OverloadedType, Type, isClassInstance, isFunction, isOverloaded } from './types';
-import { isTupleClass, mapSubtypes, specializeTupleClass } from './typeUtils';
+import { ClassType, FunctionType, OverloadedType, Type, isClassInstance, isFunction, isOverloaded } from './types';
+import { isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
 // (`# []` is a 0-d tensor: an editor types the closing bracket for you, so an empty pair
@@ -37,9 +38,26 @@ export function isShapeMarker(comment: ShapeComment): boolean {
     return comment.shape === '?';
 }
 
-// Gives the tensors in a type the shape: the type itself, the subtypes of a union, and
-// with `each`, every element of a tuple (`x, y = a, b  # each [B T]`).
-export function applyShapeComment(type: Type, comment: ShapeComment): Type {
+// Gives the tensors in a type the shape: the type itself, the subtypes of a union, with
+// `each`, every element of a tuple (`x, y = a, b  # each [B T]`), and with one shape per
+// element, each its own (`x, y = a, b  # [B, T+1], [B, T]`; a count that doesn't match
+// the tuple's leaves it alone).
+// With an assignment's target, the shapes follow its names, nested tuples included
+// (`r, (s, t) = ...  # [R], [S], [T]`).
+export function applyShapeComment(type: Type, comment: ShapeComment, target?: ExpressionNode): Type {
+    const shapes = comment.shapes;
+    if (shapes) {
+        if (target) {
+            const targets: ExpressionNode[] = [];
+            collectTargets(target, targets);
+            if (targets.length !== shapes.length) {
+                return type;
+            }
+        }
+        const next = { index: 0 };
+        const shaped = applyShapesByPosition(type, shapes, target, next);
+        return shaped && next.index === shapes.length ? shaped : type;
+    }
     if (comment.each) {
         return mapSubtypes(type, (subtype) => {
             if (isClassInstance(subtype) && isTupleClass(subtype) && subtype.priv.tupleTypeArgs) {
@@ -57,6 +75,54 @@ export function applyShapeComment(type: Type, comment: ShapeComment): Type {
     return applyTensorShape(type, comment.shape);
 }
 
+// The type with shapes[next.index...] put on its tensors, element by element of a tuple
+// (along the target's tuples, when there is a target), or undefined when they don't line up.
+function applyShapesByPosition(
+    type: Type,
+    shapes: string[],
+    target: ExpressionNode | undefined,
+    next: { index: number }
+): Type | undefined {
+    const items =
+        target === undefined
+            ? undefined
+            : target.nodeType === ParseNodeType.Tuple || target.nodeType === ParseNodeType.List
+            ? target.d.items
+            : null;
+    if (items === null) {
+        // One name of the target: its own shape.
+        return next.index < shapes.length ? applyTensorShape(type, shapes[next.index++]) : undefined;
+    }
+    if (!isClassInstance(type) || !isTupleClass(type)) {
+        return undefined;
+    }
+    const args = type.priv.tupleTypeArgs;
+    if (!args || args.some((arg) => arg.isUnbounded) || (items && items.length !== args.length)) {
+        return undefined;
+    }
+    if (!items && args.length !== shapes.length) {
+        return undefined;
+    }
+    const newArgs = [];
+    for (let index = 0; index < args.length; index++) {
+        const item = items ? items[index] : undefined;
+        if (item?.nodeType === ParseNodeType.Unpack) {
+            return undefined;
+        }
+        // With no target, each element is one shape.
+        const argType = item
+            ? applyShapesByPosition(args[index].type, shapes, item, next)
+            : next.index < shapes.length
+            ? applyTensorShape(args[index].type, shapes[next.index++])
+            : undefined;
+        if (!argType) {
+            return undefined;
+        }
+        newArgs.push({ ...args[index], type: argType });
+    }
+    return specializeTupleClass(type, newArgs);
+}
+
 export function applyTensorShape(type: Type, shape: string): Type {
     return mapSubtypes(type, (subtype) => {
         if (isClassInstance(subtype) && ClassType.isTorchTensor(subtype)) {
@@ -68,28 +134,29 @@ export function applyTensorShape(type: Type, shape: string): Type {
 
 // The shape comment of the statement a variable's name belongs to: the name is the
 // target of an assignment (`x = ...  # [B]`, `x: Tensor = ...  # [B]`) or a variable
-// annotation (`x: Tensor  # [B]`). A name inside a tuple target only takes an `each`
-// comment, and the caller gets the comment with `each` dropped, for the one name.
+// annotation (`x: Tensor  # [B]`). A name inside a tuple target takes an `each` comment,
+// or its own shape of a `[..], [..]` comment (by its place among the target's names, nested
+// tuples flattened); the caller gets a plain comment for the one name.
 export function getShapeCommentForTarget(nameNode: ParseNode): ShapeComment | undefined {
     let node: ParseNode = nameNode;
-    let inTuple = false;
+    let leaf: ParseNode | undefined;
 
     while (node.parent) {
         const parent: ParseNode = node.parent;
         if (parent.nodeType === ParseNodeType.Tuple || parent.nodeType === ParseNodeType.List) {
-            inTuple = true;
+            leaf ??= node;
         } else if (parent.nodeType === ParseNodeType.TypeAnnotation) {
             if (parent.d.valueExpr !== node) {
                 return undefined;
             }
             if (parent.d.shapeComment) {
-                return pickComment(parent.d.shapeComment, inTuple);
+                return pickComment(parent.d.shapeComment, parent.d.valueExpr, leaf);
             }
         } else if (parent.nodeType === ParseNodeType.Assignment) {
             if (parent.d.leftExpr !== node) {
                 return undefined;
             }
-            return parent.d.shapeComment ? pickComment(parent.d.shapeComment, inTuple) : undefined;
+            return parent.d.shapeComment ? pickComment(parent.d.shapeComment, parent.d.leftExpr, leaf) : undefined;
         } else if (parent.nodeType !== ParseNodeType.MemberAccess || parent.d.member !== node) {
             return undefined;
         }
@@ -99,29 +166,75 @@ export function getShapeCommentForTarget(nameNode: ParseNode): ShapeComment | un
     return undefined;
 }
 
-function pickComment(comment: ShapeComment, inTuple: boolean): ShapeComment | undefined {
+// `leaf`: the name's own item in the tuple target, or undefined when the target isn't a tuple.
+function pickComment(comment: ShapeComment, target: ExpressionNode, leaf: ParseNode | undefined): ShapeComment | undefined {
     if (isShapeMarker(comment)) {
         return undefined;
     }
-    if (inTuple) {
-        return comment.each ? { ...comment, each: false } : undefined;
+    if (!leaf) {
+        return comment.each || comment.shapes ? undefined : comment;
     }
-    return comment.each ? undefined : comment;
+    if (comment.each) {
+        return { ...comment, each: false };
+    }
+    if (comment.shapes) {
+        const targets: ExpressionNode[] = [];
+        collectTargets(target, targets);
+        const index = targets.indexOf(leaf as ExpressionNode);
+        if (targets.length !== comment.shapes.length || index < 0) {
+            return undefined;
+        }
+        return { ...comment, shape: comment.shapes[index], shapes: undefined };
+    }
+    return undefined;
 }
 
-// A parameter's shape from its function's docstring: a line `name: [shape]`.
+// A function's return shape from its docstring: a line `out: [B, T]`, with the tuple forms
+// `out: x, y each [B, T]` and `out: x, y [B, T+1], [B, T]` (names before the shapes are for
+// the reader). `returns:` and `return:` work too.
+const returnShapeCache = new WeakMap<FunctionNode, ShapeComment | null>();
+const returnLineRegEx = /^\s*(?:out|returns?)\s*:(.*)$/;
+
+export function getReturnShapeFromDocstring(functionNode: FunctionNode): ShapeComment | undefined {
+    const cached = returnShapeCache.get(functionNode);
+    if (cached !== undefined) {
+        return cached ?? undefined;
+    }
+    let result: ShapeComment | undefined;
+    for (const line of getShapeLines(functionNode)) {
+        const match = line.match(returnLineRegEx);
+        const start = match ? match[1].search(/(each[ \t]+)?\[/) : -1;
+        if (!match || start < 0) {
+            continue;
+        }
+        const parsed = ShapeComment.parse(match[1].slice(start));
+        if (parsed && parsed.shape !== '?') {
+            const { closeIndex, length, ...comment } = parsed;
+            result = { ...comment, closeBracketOffset: -1 };
+            break;
+        }
+    }
+    returnShapeCache.set(functionNode, result ?? null);
+    return result;
+}
+
+// The lines that can give a function's shapes: its docstring's, then the comment lines at the
+// top of its body (`# x: [B, T]`).
+function getShapeLines(functionNode: FunctionNode): string[] {
+    const docString = getDocString(functionNode.d.suite.d.statements);
+    return [...(docString?.split(/\r?\n/) ?? []), ...(functionNode.d.leadingComments ?? [])];
+}
+
+// A parameter's shape from its function's docstring or top comments: a line `name: [shape]`.
 export function getParamShapeFromDocstring(paramNode: ParameterNode): string | undefined {
     const name = paramNode.d.name?.d.value;
     const functionNode = paramNode.parent;
     if (!name || functionNode?.nodeType !== ParseNodeType.Function) {
         return undefined;
     }
-    const docString = getDocString((functionNode as FunctionNode).d.suite.d.statements);
-    if (!docString) {
-        return undefined;
-    }
-    for (const line of docString.split(/\r?\n/)) {
-        const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\[([^\]]*)\]/);
+    for (const line of getShapeLines(functionNode as FunctionNode)) {
+        // `x: [B, T, C] or [B, T - 1, C]` isn't one shape.
+        const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\[([^\]]*)\](?!\s*or\b)/);
         if (match && match[1] === name) {
             return match[2].trim();
         }
@@ -204,7 +317,8 @@ function formatShape(shape: Shape): string | undefined {
     if (shape.dims.length > maxDims || shape.dims.some((dim) => dim.length > maxDimLength)) {
         return undefined;
     }
-    return shape.dims.join(shape.sep ?? ' ');
+    // A source with 0 or 1 dims says nothing about the style: commas.
+    return shape.dims.join(shape.sep ?? ', ');
 }
 
 // A dim size as a sum: atoms ("T", "B*T", "(B T)") with whole-number counts, plus a constant.
@@ -306,6 +420,43 @@ function productDim(dims: string[]): string {
     return dims.map((dim) => (/[+\-\s]/.test(dim) ? `(${dim})` : dim)).join('*');
 }
 
+// A dim's factors: "B*T" is B and T, "(T+1)" is T+1, "1"s are dropped.
+function dimFactors(dim: string): string[] {
+    return splitTopLevel(dim, (char) => char === '*')
+        .map((factor) => factor.trim())
+        .map((factor) => (isOneGroup(factor) ? factor.slice(1, -1) : factor))
+        .filter((factor) => factor !== '' && factor !== '1');
+}
+
+// "(T+1)", but not "(A)-(B)": the first ( closes at the end.
+function isOneGroup(text: string): boolean {
+    if (!text.startsWith('(') || !text.endsWith(')')) {
+        return false;
+    }
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+        depth += text[i] === '(' ? 1 : text[i] === ')' ? -1 : 0;
+        if (depth === 0 && i < text.length - 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The size a -1 stands for: the source's factors with the given sizes' factors taken out,
+// or undefined when a given factor isn't one of the source's.
+function remainingDim(source: string[], given: string[]): string | undefined {
+    const left = source.flatMap(dimFactors);
+    for (const factor of given.flatMap(dimFactors)) {
+        const index = left.findIndex((other) => sameDim(other, factor));
+        if (index < 0) {
+            return undefined;
+        }
+        left.splice(index, 1);
+    }
+    return productDim(left);
+}
+
 // Two shapes lined up from the right: a 1 or a missing dim takes the other's size.
 function broadcastShapes(shapes: Shape[]): Shape | undefined {
     const rank = Math.max(...shapes.map((shape) => shape.dims.length));
@@ -363,6 +514,9 @@ function normalizeAxis(axis: number, rank: number): number | undefined {
 // The callbacks the inference needs from the evaluator.
 export interface ShapeInferenceContext {
     getType(node: ExpressionNode): Type;
+
+    // The bound forward a module instance's call runs, if its class defines its own.
+    getTorchModuleForward?(node: ExpressionNode, classType: ClassType): Type | undefined;
 }
 
 interface Args {
@@ -597,6 +751,13 @@ class ShapeInference {
                 return { dims, sep: shape.sep };
             }
 
+            case 'multinomial': {
+                // [..., V] -> [..., num_samples]
+                const samples = getArg(args, 0, 'num_samples');
+                const size = samples ? this.sizeText(samples) : undefined;
+                return rank >= 1 && size ? { dims: [...shape.dims.slice(0, -1), size], sep: shape.sep } : undefined;
+            }
+
             case 'view':
             case 'reshape': {
                 const sizes = this.sizeArgs(args);
@@ -604,8 +765,18 @@ class ShapeInference {
                     return { dims: [productDim(shape.dims)], sep: shape.sep };
                 }
                 const texts = sizes.map((size) => (this.intOf(size) === -1 ? undefined : this.sizeText(size)));
-                if (texts.some((text) => text === undefined)) {
+                const inferred = texts.filter((text) => text === undefined).length;
+                if (inferred > 1 || texts.some((text, i) => text === undefined && this.intOf(sizes[i]) !== -1)) {
                     return undefined;
+                }
+                if (inferred === 1) {
+                    // One -1: what the other sizes leave of the source's dims
+                    // ([B, T, V].reshape(B * T, -1) is [B*T, V]).
+                    const rest = remainingDim(shape.dims, texts.filter((text): text is string => !!text));
+                    if (rest === undefined) {
+                        return undefined;
+                    }
+                    return { dims: texts.map((text) => text ?? rest), sep: shape.sep };
                 }
                 return { dims: texts as string[], sep: shape.sep };
             }
@@ -807,14 +978,20 @@ class ShapeInference {
         if (!startValue && !endValue) {
             return dim;
         }
-        const start = startValue ? this.intOf(startValue) : 0;
-        const end = endValue ? this.intOf(endValue) : undefined;
-        if (start === undefined || (endValue && end === undefined)) {
+        // Positions as sizes: a negative int counts from the end. Only int literals: a name or
+        // an expression (x[i : i + bs]) can run past the end, where the slice is shorter.
+        const position = (node: ExpressionNode): string | undefined => {
+            const value = this.intOf(node);
+            if (value === undefined) {
+                return undefined;
+            }
+            return value < 0 ? subtractDim(dim, String(-value)) : String(value);
+        };
+        const startSize = startValue ? position(startValue) : '0';
+        const endSize = endValue ? position(endValue) : dim;
+        if (startSize === undefined || endSize === undefined) {
             return undefined;
         }
-        // Positions as sizes: a negative one counts from the end.
-        const startSize = start < 0 ? subtractDim(dim, String(-start)) : String(start);
-        const endSize = end === undefined ? dim : end < 0 ? subtractDim(dim, String(-end)) : String(end);
         return subtractDim(endSize, startSize);
     }
 }
@@ -999,6 +1176,7 @@ const methodLikeFunctions = new Set([
     'unsqueeze',
     'squeeze',
     'flatten',
+    'multinomial',
     'reshape',
     'transpose',
     'swapaxes',
@@ -1036,6 +1214,9 @@ const classLosses = new Set(['cross_entropy', 'nll_loss']);
 // operator or an attribute of a tensor. A call's result loses any shape it got some other way
 // (a generic function returns its argument's type, but not necessarily its shape).
 export function inferTensorShape(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
+    if (node.nodeType === ParseNodeType.Call && returnsInferredType(node, context)) {
+        return resultType;
+    }
     if (!isClassInstance(resultType) || !ClassType.isTorchTensor(resultType)) {
         return node.nodeType === ParseNodeType.Call ? removeTensorShapesInTuple(resultType) : resultType;
     }
@@ -1050,6 +1231,32 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         return ClassType.cloneForTensorShape(resultType, text);
     }
     return node.nodeType === ParseNodeType.Call ? removeTensorShapes(resultType) : resultType;
+}
+
+// A call to a function in the user's code whose return type is worked out from its body, or
+// declared with the body's shapes put in (`-> tuple[Tensor, Tensor]`, like a dict annotation
+// bounds a dict's keys). Each call in the body already went through these rules, so the
+// shapes are real: `return x.to(device), y.to(device)` gives tuple[Tensor[B, T], Tensor[B, T]].
+// A declared type with TypeVars (`-> T`) passes its argument's type through, not its shape.
+function returnsInferredType(node: CallNode, context: ShapeInferenceContext): boolean {
+    let calleeType = context.getType(node.d.leftExpr);
+    // A module called through nn.Module.__call__ runs its own forward (block(x)).
+    if (isClassInstance(calleeType)) {
+        const forward = context.getTorchModuleForward?.(node.d.leftExpr, calleeType);
+        if (!forward) {
+            return false;
+        }
+        calleeType = forward;
+    }
+    if (
+        !isFunction(calleeType) ||
+        FunctionType.isStubDefinition(calleeType) ||
+        FunctionType.isPyTypedDefinition(calleeType)
+    ) {
+        return false;
+    }
+    const declared = calleeType.shared.declaredReturnType;
+    return declared === undefined || !requiresSpecialization(declared);
 }
 
 function removeTensorShapesInTuple(type: Type): Type {
@@ -1158,7 +1365,12 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
     if (callee.nodeType === ParseNodeType.MemberAccess && inference.isTensor(callee.d.leftExpr)) {
         const shape = inference.shapeOf(callee.d.leftExpr);
         const args = getArgs(node.d.args);
-        return shape && args ? inference.method(shape, callee.d.member.d.value, args) : undefined;
+        const member = callee.d.member.d.value;
+        if (!shape && args && (member === 'view' || member === 'reshape')) {
+            // All sizes given: the source's shape isn't needed (x.view(nwin, T)).
+            return inference.method({ dims: [], sep: ', ' }, member, args);
+        }
+        return shape && args ? inference.method(shape, member, args) : undefined;
     }
 
     // A torch function: torch.exp(x), F.softmax(x, -1), torch.cat([...]).
@@ -1242,6 +1454,9 @@ function getTorchFunctionName(node: CallNode, inference: ShapeInference): string
 export interface ShapeMarker {
     offset: number;
     text: string;
+
+    // Shown before the `[`: `each ` when the names of a tuple target share the shape.
+    prefix?: string;
 }
 
 export function getShapeMarkers(parseTree: ModuleNode, getType: (node: ExpressionNode) => Type | undefined): ShapeMarker[] {
@@ -1255,14 +1470,104 @@ export function getShapeMarkers(parseTree: ModuleNode, getType: (node: Expressio
                 const type = getType(target);
                 return type && isClassInstance(type) && type.priv.tensorShape !== undefined ? type.priv.tensorShape : '?';
             });
-            const text = shapes.every((shape) => shape === shapes[0]) ? shapes[0] : shapes.join('], [');
-            markers.push({ offset: node.d.shapeComment.closeBracketOffset - 1, text: text ?? '?' });
+            const offset = node.d.shapeComment.closeBracketOffset - 1;
+            if (shapes.every((shape) => shape === shapes[0])) {
+                const each = shapes.length > 1 && shapes[0] !== '?';
+                markers.push({ offset, text: shapes[0] ?? '?', ...(each ? { prefix: 'each ' } : {}) });
+            } else {
+                markers.push({ offset, text: shapes.join('], [') });
+            }
         }
         getChildNodes(node).forEach((child) => child && visit(child));
     };
     visit(parseTree);
 
     return markers;
+}
+
+// A trailing shape comment the fork would have worked out anyway: what the right side gives
+// without it has the same dims (spaces or commas aside), for each name of the target. A tuple
+// target is compared name by name when the right side is a tuple of the same length.
+export interface RedundantShapeComment {
+    start: number;
+    end: number;
+
+    // The comment as written: `[B, T]`, `each [B, T]` or `[B, T+1], [B, T]`.
+    shape: string;
+}
+
+export function getRedundantShapeComment(
+    node: AssignmentNode,
+    getType: (node: ExpressionNode) => Type | undefined
+): RedundantShapeComment | undefined {
+    const comment = node.d.shapeComment;
+    if (!comment || isShapeMarker(comment) || comment.commentStart === undefined || comment.commentEnd === undefined) {
+        return undefined;
+    }
+    const targets: ExpressionNode[] = [];
+    collectTargets(node.d.leftExpr, targets);
+
+    let written: string[];
+    let sources: ExpressionNode[];
+    if (targets.length === 1) {
+        if (comment.each || comment.shapes) {
+            return undefined;
+        }
+        written = [comment.shape];
+        sources = [node.d.rightExpr];
+    } else {
+        const right = node.d.rightExpr;
+        const left = node.d.leftExpr.nodeType === ParseNodeType.TypeAnnotation ? node.d.leftExpr.d.valueExpr : node.d.leftExpr;
+        if (
+            right.nodeType !== ParseNodeType.Tuple ||
+            left.nodeType !== ParseNodeType.Tuple ||
+            left.d.items.length !== targets.length ||
+            right.d.items.length !== targets.length
+        ) {
+            return undefined;
+        }
+        if (comment.each) {
+            written = targets.map(() => comment.shape);
+        } else if (comment.shapes && comment.shapes.length === targets.length) {
+            written = comment.shapes;
+        } else {
+            return undefined;
+        }
+        sources = right.d.items;
+    }
+
+    for (let index = 0; index < sources.length; index++) {
+        const type = getType(sources[index]);
+        const inferred = type && isClassInstance(type) ? type.priv.tensorShape : undefined;
+        const inferredShape = inferred !== undefined ? parseShape(inferred) : undefined;
+        const writtenShape = parseShape(written[index]);
+        if (!inferredShape || !writtenShape || !sameShape(inferredShape, writtenShape)) {
+            return undefined;
+        }
+    }
+    // The comment as written, spacing aside: `[B, T]`, `each [B, T]`, `[B, T+1], [B, T]`.
+    const text = comment.each
+        ? `each [${comment.shape}]`
+        : `[${(comment.shapes ?? [comment.shape]).join('], [')}]`;
+    return { start: comment.commentStart, end: comment.commentEnd, shape: text };
+}
+
+export function getRedundantShapeComments(
+    parseTree: ModuleNode,
+    getType: (node: ExpressionNode) => Type | undefined
+): RedundantShapeComment[] {
+    const found: RedundantShapeComment[] = [];
+    const visit = (node: ParseNode) => {
+        if (node.nodeType === ParseNodeType.Assignment) {
+            const redundant = getRedundantShapeComment(node, getType);
+            if (redundant) {
+                found.push(redundant);
+            }
+        }
+        getChildNodes(node).forEach((child) => child && visit(child));
+    };
+    visit(parseTree);
+    return found;
 }
 
 function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {

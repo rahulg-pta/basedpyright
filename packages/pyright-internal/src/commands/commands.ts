@@ -24,4 +24,5 @@ export const enum Commands {
     // The shape markers (`# [?]`) of a file with the shapes to show in them, for an editor
     // extension to draw: [{ line, character, text }], the position of each `?`.
     tensorShapes = 'basedpyright.tensorShapes',
+    redundantShapeComments = 'basedpyright.redundantShapeComments',
 }

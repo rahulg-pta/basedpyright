@@ -45,7 +45,7 @@ import { FileWatcherHandler } from './common/fileWatcher';
 import version from './version.json';
 import { PartialStubService } from './partialStubService';
 import { Commands } from './commands/commands';
-import { getShapeMarkers } from './analyzer/tensorShapes';
+import { getRedundantShapeComments, getShapeMarkers } from './analyzer/tensorShapes';
 import { convertOffsetToPosition } from './common/positionUtils';
 
 const maxAnalysisTimeInForeground = { openFilesTimeInMs: 50, noOpenFilesTimeInMs: 200 };
@@ -108,6 +108,7 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                     Commands.restartServer,
                     Commands.writeBaseline,
                     Commands.tensorShapes,
+                    Commands.redundantShapeComments,
                 ],
             },
             connection
@@ -312,6 +313,9 @@ export abstract class RealLanguageServer extends LanguageServerBase {
         if (params.command === Commands.tensorShapes) {
             return this._getTensorShapes(params, token);
         }
+        if (params.command === Commands.redundantShapeComments) {
+            return this._getRedundantShapeComments(params, token);
+        }
         return this.controller.execute(params, token);
     }
 
@@ -334,8 +338,37 @@ export abstract class RealLanguageServer extends LanguageServerBase {
             return getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
                 (marker) => {
                     const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
-                    return { line: position.line, character: position.character, text: marker.text };
+                    return { line: position.line, character: position.character, text: marker.text, prefix: marker.prefix };
                 }
+            );
+        }, token);
+    }
+
+    // The trailing shape comments the fork works out anyway, as ranges, for an editor to fade
+    // (my-vscode-extension's toggle), whatever reportRedundantShapeComment is set to.
+    private async _getRedundantShapeComments(params: ExecuteCommandParams, token: CancellationToken) {
+        const uriString = params.arguments?.[0];
+        if (typeof uriString !== 'string') {
+            return [];
+        }
+        const uri = this.convertLspUriStringToUri(uriString);
+        const workspace = await this.getWorkspaceForFile(uri);
+        if (workspace.disableLanguageServices) {
+            return [];
+        }
+        return workspace.service.run((program) => {
+            const parseResults = program.getParseResults(uri);
+            const evaluator = program.evaluator;
+            if (!parseResults || !evaluator) {
+                return [];
+            }
+            const lines = parseResults.tokenizerOutput.lines;
+            return getRedundantShapeComments(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
+                (comment) => ({
+                    start: convertOffsetToPosition(comment.start, lines),
+                    end: convertOffsetToPosition(comment.end, lines),
+                    shape: comment.shape,
+                })
             );
         }, token);
     }

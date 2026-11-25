@@ -168,7 +168,7 @@ interface SubscriptListResult {
 
 const commentRegEx = /^(\s*#\s*type:\s*)([^\r\n]*)/;
 const ignoreCommentRegEx = /^ignore(\s|\[|$)/;
-const shapeCommentRegEx = /^[ \t\f]*#[ \t]*(each[ \t]+)?\[([^\]\r\n]*)\]/;
+const shapeCommentPrefixRegEx = /^[ \t\f]*#[ \t]*/;
 
 export class ParseOptions {
     isStubFile: boolean;
@@ -2229,6 +2229,11 @@ export class Parser {
         if (asyncToken) {
             functionNode.d.isAsync = true;
             extendRange(functionNode, asyncToken);
+        }
+
+        const leadingComments = this._getLeadingComments(suite);
+        if (leadingComments.length > 0) {
+            functionNode.d.leadingComments = leadingComments;
         }
 
         functionNode.d.params = paramList;
@@ -5094,6 +5099,32 @@ export class Parser {
         );
     }
 
+    // The comment lines at the top of a function's body, before its first statement (a
+    // docstring doesn't count), each without its `#`.
+    private _getLeadingComments(suite: SuiteNode): string[] {
+        let end = suite.start + suite.length;
+        for (let index = 0; index < suite.d.statements.length; index++) {
+            const statement = suite.d.statements[index];
+            const isDocString =
+                index === 0 &&
+                statement.nodeType === ParseNodeType.StatementList &&
+                statement.d.statements.length === 1 &&
+                statement.d.statements[0].nodeType === ParseNodeType.StringList;
+            if (!isDocString) {
+                end = statement.start;
+                break;
+            }
+        }
+        const comments: string[] = [];
+        for (const line of this._fileContents!.slice(suite.start, end).split(/\r?\n/)) {
+            const match = line.match(/^\s*#(.*)$/);
+            if (match) {
+                comments.push(match[1]);
+            }
+        }
+        return comments;
+    }
+
     // The comment between the last token and the next one, if it starts with a
     // bracket: `# [B T]` or `# each [B, T]`.
     private _getShapeComment(): ShapeComment | undefined {
@@ -5104,15 +5135,19 @@ export class Parser {
         const curToken = this._tokenizerOutput!.tokens.getItemAt(this._tokenIndex - 1);
         const nextToken = this._tokenizerOutput!.tokens.getItemAt(this._tokenIndex);
         const interTokenContents = this._fileContents!.slice(curToken.start + curToken.length, nextToken.start);
-        const match = interTokenContents.match(shapeCommentRegEx);
-        if (!match) {
+        const prefix = interTokenContents.match(shapeCommentPrefixRegEx);
+        const parsed = prefix ? ShapeComment.parse(interTokenContents.slice(prefix[0].length)) : undefined;
+        if (!prefix || !parsed) {
             return undefined;
         }
 
+        const { closeIndex, length, ...comment } = parsed;
+        const start = curToken.start + curToken.length;
         return {
-            shape: match[2].trim(),
-            each: !!match[1],
-            closeBracketOffset: curToken.start + curToken.length + match[0].length - 1,
+            ...comment,
+            closeBracketOffset: start + prefix[0].length + closeIndex,
+            commentStart: start + prefix[0].indexOf('#'),
+            commentEnd: start + prefix[0].length + length,
         };
     }
 

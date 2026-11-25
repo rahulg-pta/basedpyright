@@ -101,6 +101,7 @@ export enum DiagnosticRule {
     reportUnusedCoroutine = 'reportUnusedCoroutine',
     reportUnusedExcept = 'reportUnusedExcept',
     reportUnusedExpression = 'reportUnusedExpression',
+    reportRedundantShapeComment = 'reportRedundantShapeComment',
     reportUnnecessaryTypeIgnoreComment = 'reportUnnecessaryTypeIgnoreComment',
     reportMatchNotExhaustive = 'reportMatchNotExhaustive',
     reportUnreachable = 'reportUnreachable',

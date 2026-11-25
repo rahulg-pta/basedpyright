@@ -20,6 +20,7 @@ basedpyright can be run as either a language server or as a command-line tool. T
 | --pythonpath `<FILE>`                   | Path to the Python interpreter [^3]                             |
 | --pythonplatform `<PLATFORM>`           | Analyze for platform (Darwin, Linux, Windows, iOS, Android)     |
 | --pythonversion `<VERSION>`             | Analyze for version (3.3, 3.4, etc.)                            |
+| --rule `<RULE>=<LEVEL>`                 | Set a rule's level for this run, over the config file's (repeatable) |
 | --skipunannotated                       | Skip type analysis of unannotated functions                     |
 | --stats                                 | Print detailed performance stats                                |
 | -t, --typeshedpath `<DIRECTORY>`        | Use typeshed type stubs at this location [^4]                   |

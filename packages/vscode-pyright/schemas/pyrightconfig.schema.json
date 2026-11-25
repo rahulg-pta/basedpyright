@@ -495,6 +495,11 @@
       "title": "Controls reporting of simple expressions whose value is not used in any way",
       "default": "warning"
     },
+    "reportRedundantShapeComment": {
+      "$ref": "#/definitions/diagnostic",
+      "title": "Controls reporting of tensor shape comments that the checker works out anyway",
+      "default": "none"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/diagnostic",
       "title": "Controls reporting of '# type: ignore' comments that have no effect'",
@@ -935,6 +940,9 @@
     "reportUnusedExpression": {
       "$ref": "#/definitions/reportUnusedExpression"
     },
+    "reportRedundantShapeComment": {
+      "$ref": "#/definitions/reportRedundantShapeComment"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"
     },
@@ -1317,6 +1325,9 @@
           },
           "reportUnusedExpression": {
             "$ref": "#/definitions/reportUnusedExpression"
+          },
+          "reportRedundantShapeComment": {
+            "$ref": "#/definitions/reportRedundantShapeComment"
           },
           "reportUnnecessaryTypeIgnoreComment": {
             "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"

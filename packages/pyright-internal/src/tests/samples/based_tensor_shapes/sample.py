@@ -3,6 +3,7 @@ from typing import TypeVar
 
 import torch
 import torch.nn.functional as F
+import torch.nn as nn
 from torch import Tensor
 
 C, B, T, V = 3, 2, 6, 11
@@ -76,8 +77,181 @@ def ident(t: TT) -> TT: ...
 
 reveal_type(ident(q), expected_text="Tensor")
 
+
+# A function with no return annotation returns the shapes worked out from its body.
+def get_batch(d: Tensor, batch_size: int, block_size: int):
+    ix = torch.randint(len(d) - block_size, (batch_size,))  # [B]
+    xb = torch.stack([d[i : i + block_size] for i in ix])  # [B, T]
+    yb = torch.stack([d[i + 1 : i + 1 + block_size] for i in ix])  # [B, T]
+    return xb.to("cpu"), yb.to("cpu")
+
+
+xb, yb = get_batch(rows[0], 4, 8)
+reveal_type(xb, expected_text="Tensor[B, T]")
+reveal_type(yb, expected_text="Tensor[B, T]")
+
+
+def last_row(scale: float):
+    return rows[-1] * scale
+
+
+reveal_type(last_row(2.0), expected_text="Tensor[T+1]")
+
+
+# A declared return type bounds the shape instead of erasing it, as with dicts.
+def get_batch_declared(d: Tensor, batch_size: int, block_size: int) -> tuple[Tensor, Tensor]:
+    return get_batch(d, batch_size, block_size)
+
+
+xd, yd = get_batch_declared(rows[0], 4, 8)
+reveal_type(xd, expected_text="Tensor[B, T]")
+reveal_type(yd, expected_text="Tensor[B, T]")
+
+
+def first_or_none(flag: bool) -> Tensor | None:
+    return rows[0] if flag else None
+
+
+reveal_type(first_or_none(True), expected_text="Tensor[T+1] | None")
+
+
+def disagree(flag: bool) -> Tensor:
+    if flag:
+        return rows
+    return q
+
+
+reveal_type(disagree(True), expected_text="Tensor")
+
+
+def pass_through(t: Tensor):
+    return ident(t)
+
+
+reveal_type(pass_through(q), expected_text="Tensor")
+
 # Branches or a loop that disagree on the shape give a plain Tensor.
 s = q
 for _ in range(3):
     s = s[1:]
 reveal_type(s, expected_text="Tensor")
+
+
+# Return shapes from the docstring: `out:` (or `returns:`), with the tuple forms.
+def batch_doc(d: Tensor) -> tuple[Tensor, Tensor]:
+    """
+    d: [N]
+    out: x, y each [B, T]
+    """
+    return d[None], d[None]
+
+
+def batch_pos(d: Tensor):
+    """
+    returns: [B, T+1], [B, T]
+    """
+    return d, d
+
+
+reveal_type(batch_doc(rows[0]), expected_text="tuple[Tensor[B, T], Tensor[B, T]]")
+reveal_type(batch_pos(rows[0]), expected_text="tuple[Tensor[B, T+1], Tensor[B, T]]")
+
+
+# The same lines as comments at the top of the body; one with `or` isn't one shape.
+def commented(x: Tensor, c: Tensor):
+    # x: [B, T, E]
+    # c: [B, T, C] or [B, T - 1, C]
+    # out: [B, T]
+    reveal_type(x, expected_text="Tensor[B, T, E]")
+    reveal_type(c, expected_text="Tensor")
+    # later: [Z]   (not read: the body has started)
+    return x.sum(-1)
+
+
+reveal_type(commented(q, q), expected_text="Tensor[B, T]")
+
+
+# An unannotated parameter with a shape line is a Tensor of that shape; with a None default,
+# Tensor[...] | None. self isn't.
+class Block:
+    def forward(self, x, conditioning=None):
+        # x: [B, T, P, E]
+        # conditioning: [B, T, E]
+        reveal_type(x, expected_text="Tensor[B, T, P, E]")
+        reveal_type(conditioning, expected_text="Tensor[B, T, E] | None")
+        return x
+
+
+# Tuple targets: one shape per name, nested tuples flattened; `each` and positional shapes
+# also reach names unpacked from a generator or a list. A count that doesn't match, or a
+# bare bracket, gives nothing.
+p1, p2 = rows, q  # [B, 1], [B, 2]
+reveal_type(p1, expected_text="Tensor[B, 1]")
+reveal_type(p2, expected_text="Tensor[B, 2]")
+r1, (r2, r3) = rows, (q, q)  # [R], [S], [T]
+reveal_type(r3, expected_text="Tensor[T]")
+g1, g2, g3 = (t * 2 for t in logits)  # each [B, nh, T, hs]
+reveal_type(g2, expected_text="Tensor[B, nh, T, hs]")
+m1, m2 = list(logits)  # [M], [N]
+reveal_type(m2, expected_text="Tensor[N]")
+c1, c2 = rows, q  # [A], [B], [C]
+reveal_type(c1, expected_text="Tensor[B, T+1]")
+b1, b2 = rows, rows  # [B, T]
+reveal_type(b1, expected_text="Tensor[B, T+1]")
+
+
+# A docstring parameter shape is the first value's: a new value brings its own.
+def grow(idx: Tensor, steps: int) -> Tensor:
+    """
+    idx: [B, T]
+    """
+    nxt = idx[:, :1]
+    idx = torch.cat([idx, nxt], dim=1)  # [B, T+1]
+    reveal_type(idx, expected_text="Tensor[B, T+1]")
+    return idx
+
+
+# view/reshape with one -1: what the other sizes leave of the source's dims.
+vl = torch.randn(B, T, V)  # [B, T, V]
+reveal_type(vl.reshape(B * T, -1), expected_text="Tensor[B*T, V]")
+reveal_type(vl.view(B, -1), expected_text="Tensor[B, T*V]")
+reveal_type(vl.view(-1, 7), expected_text="Tensor")
+
+# With every size given, the source's shape isn't needed; a 0/1-dim source prints commas.
+unknown = torch.zeros(B * T)
+reveal_type(unknown.view(B, T), expected_text="Tensor[B, T]")
+flat = torch.randn(B * T)  # [B*T]
+reveal_type(flat.view(B, T), expected_text="Tensor[B, T]")
+
+# multinomial: [..., V] -> [..., num_samples].
+probs = F.softmax(vl, -1)
+reveal_type(torch.multinomial(probs[:, -1], num_samples=1), expected_text="Tensor[B, 1]")
+reveal_type(probs[:, -1].multinomial(1), expected_text="Tensor[B, 1]")
+
+# Slices with names aren't worked out: x[i : i + n] is shorter at the end.
+def first_rows(n_rows: int) -> None:
+    reveal_type(vl[:n_rows], expected_text="Tensor")
+
+
+reveal_type(vl[: 1 + 2], expected_text="Tensor[3, T, V]")  # a known int is fine
+reveal_type(vl[1:3], expected_text="Tensor[2, T, V]")
+
+
+# Calling a module runs its forward: its shapes come through.
+class Head(nn.Module):
+    def forward(self, x: Tensor) -> Tensor:
+        """
+        x: [B, T, E]
+        out: [B, T, V]
+        """
+        return x
+
+
+class Pool(nn.Module):
+    def forward(self, x: Tensor):
+        # x: [B, T, E]
+        return x.sum(-1)
+
+
+reveal_type(Head()(q), expected_text="Tensor[B, T, V]")
+reveal_type(Pool()(q), expected_text="Tensor[B, T]")

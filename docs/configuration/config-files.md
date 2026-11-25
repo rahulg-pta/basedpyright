@@ -276,6 +276,8 @@ The following settings allow more fine grained control over the **typeCheckingMo
 
 - <a name="reportUnusedExpression"></a> **reportUnusedExpression** [boolean or string, optional]: Generate or suppress diagnostics for simple expressions whose results are not used in any way.
 
+- <a name="reportRedundantShapeComment"></a> **reportRedundantShapeComment** [boolean or string, optional]: Generate or suppress diagnostics for trailing tensor shape comments (`x = f()  # [B, T]`) whose shape the checker works out without them. The default value for this setting is `"none"`.
+
 - <a name="reportUnnecessaryTypeIgnoreComment"></a> **reportUnnecessaryTypeIgnoreComment** [boolean or string, optional]: Generate or suppress diagnostics for a `# type: ignore` or `# pyright: ignore` comment that would have no effect if removed.
 
 - <a name="reportMatchNotExhaustive"></a> **reportMatchNotExhaustive** [boolean or string, optional]: Generate or suppress diagnostics for a `match` statement that does not provide cases that exhaustively match against all potential types of the target expression.

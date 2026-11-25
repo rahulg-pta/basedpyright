@@ -1,3 +1,4 @@
+import assert from 'assert';
 import { BasedConfigOptions, ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
 import { pythonVersion3_8, pythonVersion3_14, pythonVersion3_15 } from '../common/pythonVersion';
@@ -403,6 +404,31 @@ test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/sample.py'], configOptions);
     validateResults(analysisResults, 0);
+});
+
+test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+
+    // Off by default.
+    const offResults = typeAnalyzeSampleFiles(['based_tensor_shapes/redundant.py'], configOptions);
+    assert.deepStrictEqual(
+        offResults[0].infos.filter((info) => info.getRule() === DiagnosticRule.reportRedundantShapeComment),
+        []
+    );
+
+    configOptions.diagnosticRuleSet.reportRedundantShapeComment = 'information';
+    const results = typeAnalyzeSampleFiles(['based_tensor_shapes/redundant.py'], configOptions);
+    const lines = results[0].infos
+        .filter((info) => info.getRule() === DiagnosticRule.reportRedundantShapeComment)
+        .map((info) => `${info.range.start.line + 1}:${info.range.start.character}-${info.range.end.character} ${info.message}`);
+    assert.deepStrictEqual(lines, [
+        '6:32-43 Shape comment "[B, T, V]" can be removed: the shape is worked out without it',
+        '7:23-32 Shape comment "[B T V]" can be removed: the shape is worked out without it', // spaces or commas
+        '8:22-30 Shape comment "[B, V]" can be removed: the shape is worked out without it',
+        '11:39-52 Shape comment "each [T, V]" can be removed: the shape is worked out without it',
+        '12:34-53 Shape comment "[B, T, V], [T, V]" can be removed: the shape is worked out without it',
+    ]);
 });
 
 test('plt.subplots(n, m) with a known shape gives an array of Axes', () => {

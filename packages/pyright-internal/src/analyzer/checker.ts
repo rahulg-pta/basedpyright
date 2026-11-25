@@ -130,6 +130,7 @@ import {
     TypeEvaluator,
     TypeResult,
 } from './typeEvaluatorTypes';
+import { getRedundantShapeComment } from './tensorShapes';
 import {
     enumerateLiteralsForType,
     getElementTypeForContainerNarrowing,
@@ -1214,6 +1215,19 @@ export class Checker extends ParseTreeWalker {
 
     override visitAssignment(node: AssignmentNode): boolean {
         this._evaluator.evaluateTypesForStatement(node);
+
+        // A trailing shape comment the fork works out anyway (`x = f()  # [B, T]`).
+        if (node.d.shapeComment && this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+            const redundant = getRedundantShapeComment(node, (expr) => this._evaluator.getType(expr));
+            if (redundant) {
+                this._evaluator.addDiagnosticForTextRange(
+                    this._fileInfo,
+                    DiagnosticRule.reportRedundantShapeComment,
+                    LocMessage.redundantShapeComment().format({ shape: redundant.shape }),
+                    { start: redundant.start, length: redundant.end - redundant.start }
+                );
+            }
+        }
 
         if (node.d.annotationComment) {
             this._evaluator.getType(node.d.annotationComment);

@@ -508,6 +508,10 @@ export interface FunctionNode extends ParseNodeBase<ParseNodeType.Function> {
         returnAnnotation: ExpressionNode | undefined;
         funcAnnotationComment: FunctionAnnotationNode | undefined;
         suite: SuiteNode;
+
+        // The comment lines at the top of the body, before the first statement other than a
+        // docstring, without the `#`: tensor shapes written as `# x: [B, T]`, `# out: [B, T]`.
+        leadingComments?: string[] | undefined;
     };
 }
 
@@ -1069,8 +1073,41 @@ export interface ShapeComment {
     shape: string;
     each: boolean;
 
-    // The offset of the closing bracket.
+    // `# [B, T+1], [B, T]`: one shape per name of a tuple target, left to right (`shape`
+    // is the first). Set only when there are two or more.
+    shapes?: string[] | undefined;
+
+    // The offset of the (first) closing bracket.
     closeBracketOffset: number;
+
+    // The offsets of the comment's `#` and of the end of its last `]` (unset for a
+    // docstring's `out:` line).
+    commentStart?: number;
+    commentEnd?: number;
+}
+
+export namespace ShapeComment {
+    const shapeTextRegEx = /^(each[ \t]+)?\[([^\]\r\n]*)\]((?:[ \t]*,[ \t]*\[[^\]\r\n]*\])*)/;
+
+    // The shapes at the start of the text: `[B, T]`, `each [B, T]` or `[B, T+1], [B, T]`,
+    // with the index of the first closing bracket in the text.
+    export function parse(
+        text: string
+    ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
+        const match = text.match(shapeTextRegEx);
+        if (!match) {
+            return undefined;
+        }
+        const shape = match[2].trim();
+        const each = !!match[1];
+        const closeIndex = (match[1]?.length ?? 0) + 1 + match[2].length;
+        const length = match[0].length;
+        if (!match[3] || each) {
+            return { shape, each, closeIndex, length };
+        }
+        const rest = [...match[3].matchAll(/\[([^\]\r\n]*)\]/g)].map((m) => m[1].trim());
+        return { shape, each, shapes: [shape, ...rest], closeIndex, length };
+    }
 }
 
 export namespace AssignmentNode {

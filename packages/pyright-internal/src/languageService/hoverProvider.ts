@@ -677,6 +677,28 @@ export class HoverProvider {
             }
 
             case DeclarationType.Param: {
+                // A parameter being called shows the call's signature, as a variable does:
+                // `model(x)` with `model: GPT` shows forward's, with its shapes.
+                if (node.parent?.nodeType === ParseNodeType.Call && node.parent.d.leftExpr === node) {
+                    const type = this._getType(node);
+                    this._addResultsPart(
+                        parts,
+                        getToolTipForType(
+                            type,
+                            'parameter',
+                            node.d.value,
+                            this._evaluator,
+                            /* isProperty */ false,
+                            this._functionSignatureDisplay,
+                            node,
+                            this._sourceMapper,
+                            /* multilineKnownEntries */ true
+                        ),
+                        /* python */ true
+                    );
+                    this._addDocumentationPart(parts, node, resolvedDecl);
+                    break;
+                }
                 this._addResultsPart(parts, '(parameter) ' + node.d.value + this._getTypeText(node), /* python */ true);
                 addParameterResultsPart(this._program.serviceProvider, node, resolvedDecl, this._format, parts);
                 this._addDocumentationPart(parts, node, resolvedDecl);

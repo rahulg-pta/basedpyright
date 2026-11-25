@@ -1035,6 +1035,8 @@ export namespace Localizer {
         export const typeCallNotAllowed = () => getRawString('Diagnostic.typeCallNotAllowed');
         export const typeCheckOnly = () =>
             new ParameterizedString<{ name: string }>(getRawString('Diagnostic.typeCheckOnly'));
+        export const redundantShapeComment = () =>
+            new ParameterizedString<{ shape: string }>(getRawString('Diagnostic.redundantShapeComment'));
         export const typeCommentDeprecated = () => getRawString('Diagnostic.typeCommentDeprecated');
         export const typedDictAccess = () => getRawString('Diagnostic.typedDictAccess');
         export const typedDictAssignedName = () =>

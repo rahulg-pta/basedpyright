@@ -28,7 +28,7 @@ test('a # [?] marker gets the shape worked out for the line', () => {
         (marker) => {
             const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
             assert.strictEqual(text[marker.offset], '?');
-            return `${position.line + 1}: ${marker.text}`;
+            return `${position.line + 1}: ${marker.prefix ?? ''}${marker.text}`;
         }
     );
     program.dispose();
@@ -36,7 +36,7 @@ test('a # [?] marker gets the shape worked out for the line', () => {
     assert.deepStrictEqual(markers, [
         '6: C, B, T, V',
         '9: B, T, 1', // after the closing ) of a statement over several lines
-        '10: B, T', // one shape for both names
+        '10: each B, T', // one shape for both names: `each [B, T]`
         '11: C, B, T, V], [B, T+1', // one per name
         '12: ?', // not worked out
         '13: ?', // not a tensor

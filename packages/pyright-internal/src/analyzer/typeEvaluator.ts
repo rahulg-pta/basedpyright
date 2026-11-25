@@ -422,6 +422,7 @@ import {
     applyShapeComment,
     applyTensorShape,
     getParamShapeFromDocstring,
+    getReturnShapeFromDocstring,
     getShapeCommentForTarget,
     inferTensorShape,
     isShapeMarker,
@@ -1422,7 +1423,11 @@ export function createTypeEvaluator(
     }
 
     // This is a helper function that implements the core of getTypeOfExpression.
-    const tensorShapeContext = { getType: (expr: ExpressionNode) => getTypeOfExpression(expr).type };
+    const tensorShapeContext = {
+        getType: (expr: ExpressionNode) => getTypeOfExpression(expr).type,
+        getTorchModuleForward: (expr: ExpressionNode, classType: ClassType) =>
+            getTorchModuleForward(expr, classType, /* recursionCount */ 0),
+    };
 
     function getTypeOfExpressionCore(
         node: ExpressionNode,
@@ -3863,6 +3868,37 @@ export function createTypeEvaluator(
         return getTypeOfModule(node, symbolName, ['_typeshed']);
     }
 
+    // An unannotated parameter with a shape line (`# x: [B, T, E]` at the top of the body, or
+    // in the docstring) is a torch Tensor of that shape, when torch is loaded; with a None
+    // default, Tensor[...] | None. `self` and `cls` aren't.
+    function getShapedTypeOfUnannotatedParam(param: ParameterNode): Type | undefined {
+        if (param.d.category !== ParamCategory.Simple || !param.d.name || param.d.annotation) {
+            return undefined;
+        }
+        const functionNode = param.parent;
+        if (
+            functionNode?.nodeType === ParseNodeType.Function &&
+            functionNode.d.params[0] === param &&
+            ParseTreeUtils.getEnclosingClass(functionNode, /* stopAtFunction */ true)
+        ) {
+            return undefined;
+        }
+        const shape = getParamShapeFromDocstring(param);
+        if (shape === undefined) {
+            return undefined;
+        }
+        const tensorClass = getTypeOfModule(param, 'Tensor', ['torch']);
+        if (!tensorClass || !isInstantiableClass(tensorClass) || !ClassType.isTorchTensor(tensorClass)) {
+            return undefined;
+        }
+        const tensorType = ClassType.cloneForTensorShape(ClassType.cloneAsInstance(tensorClass), shape);
+        const defaultValue = param.d.defaultValue;
+        if (defaultValue?.nodeType === ParseNodeType.Constant && defaultValue.d.constType === KeywordType.None) {
+            return combineTypes([tensorType, getNoneType()]);
+        }
+        return tensorType;
+    }
+
     function getTypeOfModule(node: ParseNode, symbolName: string, nameParts: string[]) {
         const fileInfo = nodeInfo.getFileInfo(node);
         const lookupResult = importLookup({ nameParts, importingFileUri: fileInfo.fileUri });
@@ -4143,6 +4179,17 @@ export function createTypeEvaluator(
     ) {
         const nameValue = nameNode.d.value;
 
+        // A shape comment on the statement, for this name: also where the value isn't a
+        // tuple, as when unpacking a generator, a list or a tensor
+        // (`q, k, v = (f(t) for t in qkv)  # each [B, nh, T, hs]`).
+        const shapeComment = getShapeCommentForTarget(nameNode);
+        if (shapeComment) {
+            const shapedType = applyTensorShape(typeResult.type, shapeComment.shape);
+            if (shapedType !== typeResult.type) {
+                typeResult = { ...typeResult, type: shapedType };
+            }
+        }
+
         const symbolWithScope = lookUpSymbolRecursive(nameNode, nameValue, /* honorCodeFlow */ false);
         if (!symbolWithScope) {
             // This can happen when we are evaluating a piece of code that was
@@ -4207,6 +4254,19 @@ export function createTypeEvaluator(
             } else {
                 // Constrain the resulting type to match the declared type.
                 destType = narrowTypeBasedOnAssignment(declaredType, typeResult).type;
+
+                // A declared tensor shape (a docstring's `idx: [B, T]`) is the first value's: a
+                // new value brings its own (`idx = torch.cat([idx, nxt], dim=1)  # [B, T+1]`).
+                const assigned = typeResult.type;
+                if (
+                    isClassInstance(destType) &&
+                    destType.priv.tensorShape !== undefined &&
+                    isClassInstance(assigned) &&
+                    ClassType.isTorchTensor(assigned) &&
+                    ClassType.isSameGenericClass(destType, assigned)
+                ) {
+                    destType = ClassType.cloneForTensorShape(destType, assigned.priv.tensorShape);
+                }
             }
         } else {
             // If this is a member name (within a class scope) and the member name
@@ -19373,7 +19433,7 @@ export function createTypeEvaluator(
 
         // A shape comment (`x = f()  # [B T]`) gives the assigned tensors that shape.
         if (node.d.shapeComment && !isShapeMarker(node.d.shapeComment)) {
-            rightHandType = applyShapeComment(rightHandType, node.d.shapeComment);
+            rightHandType = applyShapeComment(rightHandType, node.d.shapeComment, node.d.leftExpr);
         }
 
         assignTypeToExpression(
@@ -21319,6 +21379,10 @@ export function createTypeEvaluator(
                     }
                 }
 
+                if (!paramTypeNode && (functionInfo.flags & FunctionTypeFlags.NoTypeCheck) === 0) {
+                    annotatedType = getShapedTypeOfUnannotatedParam(param);
+                }
+
                 if (!annotatedType && addGenericParamTypes) {
                     if (
                         index > 0 &&
@@ -21611,6 +21675,13 @@ export function createTypeEvaluator(
         paramIndex: number,
         containingClassType: ClassType | undefined
     ) {
+        // A shape line (`# x: [B, T, E]`) makes it a torch Tensor of that shape.
+        const param = functionNode.d.params[paramIndex];
+        const shapedTensorType = param ? getShapedTypeOfUnannotatedParam(param) : undefined;
+        if (shapedTensorType) {
+            return shapedTensorType;
+        }
+
         // Is the function a method within a class? If so, see if a base class
         // defines the same method and provides annotations.
         if (containingClassType) {
@@ -25070,6 +25141,11 @@ export function createTypeEvaluator(
                     };
                 }
 
+                const shapedTensorType = getShapedTypeOfUnannotatedParam(declaration.node);
+                if (shapedTensorType) {
+                    return { type: shapedTensorType };
+                }
+
                 return { type: undefined };
             }
 
@@ -26141,6 +26217,24 @@ export function createTypeEvaluator(
     // the return type. If a list of args is provided, the inference logic may take
     // into account argument types to infer the return type.
     function getEffectiveReturnTypeResult(type: FunctionType, options?: EffectiveReturnTypeOptions): TypeResult {
+        const result = getEffectiveReturnTypeResultCore(type, options);
+
+        // A docstring line `out: [B, T]` (or `out: x, y each [B, T]`) gives the returned
+        // tensors their shape, over the declared or inferred one.
+        const functionNode = type.shared.declaration?.node;
+        if (functionNode?.nodeType === ParseNodeType.Function && !result.isIncomplete) {
+            const returnShape = getReturnShapeFromDocstring(functionNode);
+            if (returnShape) {
+                const shaped = applyShapeComment(result.type, returnShape);
+                if (shaped !== result.type) {
+                    return { ...result, type: shaped };
+                }
+            }
+        }
+        return result;
+    }
+
+    function getEffectiveReturnTypeResultCore(type: FunctionType, options?: EffectiveReturnTypeOptions): TypeResult {
         const specializedReturnType = FunctionType.getEffectiveReturnType(type, /* includeInferred */ false);
         if (specializedReturnType && !isUnknown(specializedReturnType)) {
             const shapedReturnType = getShapedReturnTypeOfDict(type, specializedReturnType);
@@ -26184,7 +26278,7 @@ export function createTypeEvaluator(
         return getInferredReturnTypeResult(type, options?.callSiteInfo);
     }
 
-    // A dict, frozendict, SimpleNamespace or torch ModuleDict return annotation bounds the inferred shape instead of
+    // A dict, frozendict, SimpleNamespace, torch ModuleDict or Tensor return annotation bounds the inferred shape instead of
     // erasing it, also where the class sits inside the annotation (list[SimpleNamespace],
     // dict[str, dict], SimpleNamespace | None, tuple[dict, int]): when the body gives
     // the same classes with known keys, callers see them. For a dict with known keys,
@@ -26301,6 +26395,11 @@ export function createTypeEvaluator(
         );
     }
 
+    // A torch Tensor with no shape: a `-> Tensor` annotation keeps the shape the body gives.
+    function isShapeableTensor(type: ClassType) {
+        return ClassType.isTorchTensor(type) && type.priv.tensorShape === undefined;
+    }
+
     // Whether a dict, frozendict or SimpleNamespace without known keys appears in the type.
     function hasShapeableClass(type: Type, depth: number): boolean {
         if (depth > maxShapedReturnDepth) {
@@ -26312,7 +26411,7 @@ export function createTypeEvaluator(
         if (!isClassInstance(type)) {
             return false;
         }
-        if (isShapeableClass(type) || isShapeableTorchContainer(type)) {
+        if (isShapeableClass(type) || isShapeableTorchContainer(type) || isShapeableTensor(type)) {
             return true;
         }
         const args = type.priv.tupleTypeArgs?.map((arg) => arg.type) ?? type.priv.typeArgs ?? [];
@@ -26373,6 +26472,13 @@ export function createTypeEvaluator(
             if (shapedCandidate) {
                 return shapeKnownEntries(declared, shapedCandidate, matching, depth);
             }
+        }
+
+        // A Tensor takes the body's shape (the first candidate that has one; a body whose
+        // returns disagree on the shape gives a union, which matches nothing here).
+        if (isShapeableTensor(declared)) {
+            const shape = matching.find((candidate) => candidate.priv.tensorShape !== undefined)?.priv.tensorShape;
+            return shape !== undefined ? ClassType.cloneForTensorShape(declared, shape) : undefined;
         }
 
         // An nn.Sequential or nn.ModuleList takes the body's when all of them agree.
