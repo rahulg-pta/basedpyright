@@ -68,6 +68,7 @@ import {
     getConstructorTooltip,
     getDocumentationPartsForTypeAndDeclWithSource,
     getToolTipForType,
+    withCallResultShape,
     getTypeForToolTip,
     getWrappedFunctionType,
 } from './tooltipUtils';
@@ -744,6 +745,11 @@ export class HoverProvider {
                     if (wrappedType) {
                         type = wrappedType;
                     }
+                }
+
+                // In a call whose result has a worked-out tensor shape, show it as the return type.
+                if (isFunction(type)) {
+                    type = withCallResultShape(this._evaluator, type, node);
                 }
                 const signatureString = getToolTipForType(
                     type,

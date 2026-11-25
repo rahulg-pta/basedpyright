@@ -397,6 +397,14 @@ test('a shape comment gives tensors a shape: x = f()  # [B T]', () => {
     validateResults(analysisResults, 0);
 });
 
+test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:]', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/sample.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('plt.subplots(n, m) with a known shape gives an array of Axes', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.defaultPythonVersion = pythonVersion3_14;

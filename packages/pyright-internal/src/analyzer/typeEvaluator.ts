@@ -423,6 +423,7 @@ import {
     applyTensorShape,
     getParamShapeFromDocstring,
     getShapeCommentForTarget,
+    inferTensorShape,
     removeTensorShapes,
 } from './tensorShapes';
 import { Commands } from '../commands/commands';
@@ -1420,6 +1421,8 @@ export function createTypeEvaluator(
     }
 
     // This is a helper function that implements the core of getTypeOfExpression.
+    const tensorShapeContext = { getType: (expr: ExpressionNode) => getTypeOfExpression(expr).type };
+
     function getTypeOfExpressionCore(
         node: ExpressionNode,
         flags = EvalFlags.None,
@@ -1621,6 +1624,23 @@ export function createTypeEvaluator(
         if (!typeResult) {
             // We shouldn't get here. If we do, report an error.
             fail(`Unhandled expression type '${ParseTreeUtils.printExpression(node)}'`);
+        }
+
+        // A tensor's shape, worked out from a call, an index, an operator or an attribute
+        // (logp[-1], x.sum(-1), a * b, x.T); a call's result loses a shape it got otherwise.
+        if (
+            (flags & EvalFlags.TypeExpression) === 0 &&
+            !typeResult.isIncomplete &&
+            (node.nodeType === ParseNodeType.Call ||
+                node.nodeType === ParseNodeType.Index ||
+                node.nodeType === ParseNodeType.UnaryOperation ||
+                node.nodeType === ParseNodeType.BinaryOperation ||
+                node.nodeType === ParseNodeType.MemberAccess)
+        ) {
+            const shapedType = inferTensorShape(node, typeResult.type, tensorShapeContext);
+            if (shapedType !== typeResult.type) {
+                typeResult = { ...typeResult, type: shapedType };
+            }
         }
 
         // Do we need to validate that the type is instantiable?

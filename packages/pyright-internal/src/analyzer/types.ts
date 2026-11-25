@@ -4360,6 +4360,16 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                 }
             }
 
+            // Two tensors with different shapes (after branches, or a loop that slices x
+            // again each time) are one tensor whose shape isn't known: a plain one.
+            if (
+                (type.priv.tensorShape !== undefined || typeToAdd.priv.tensorShape !== undefined) &&
+                isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
+            ) {
+                unionType.priv.subtypes[i] = ClassType.cloneForTensorShape(type, undefined);
+                return;
+            }
+
             // A frozendict with known entries is a narrower form of the same
             // frozendict without them, so the latter subsumes the former.
             if (

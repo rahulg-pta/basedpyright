@@ -87,6 +87,12 @@ export function getToolTipForType(
             }
         }
     }
+    // A torch function or method in a call whose result has a worked-out shape
+    // (logp.argmax(-1, keepdim=True)) shows that shape as its return type.
+    if (isFunction(type) && typeNode?.nodeType === ParseNodeType.Name) {
+        type = withCallResultShape(evaluator, type, typeNode);
+    }
+
     let signatureString = '';
     if (isOverloaded(type)) {
         signatureString = label.length > 0 ? `(${label})\n` : '';
@@ -933,6 +939,21 @@ export function limitOverloadBasedOnCall<T extends Type>(
     }
 
     return OverloadedType.create(callTypeResult.overloadsUsedForCall);
+}
+
+export function withCallResultShape(evaluator: TypeEvaluator, type: FunctionType, node: NameNode): FunctionType {
+    const callNode = ParseTreeUtils.getCallForName(node);
+    const resultType = callNode ? evaluator.getType(callNode) : undefined;
+    if (!resultType || !isClassInstance(resultType) || resultType.priv.tensorShape === undefined) {
+        return type;
+    }
+    const clone = TypeBase.cloneType(type);
+    clone.priv.specializedTypes = {
+        parameterTypes: type.shared.parameters.map((_, index) => FunctionType.getParamType(type, index)),
+        parameterDefaultTypes: type.priv.specializedTypes?.parameterDefaultTypes,
+        returnType: resultType,
+    };
+    return clone;
 }
 
 export function getTypeForToolTip(evaluator: TypeEvaluator, node: ExpressionNode) {

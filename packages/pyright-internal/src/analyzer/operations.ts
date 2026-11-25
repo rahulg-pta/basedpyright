@@ -8,6 +8,7 @@
  * and ternary operators.
  */
 
+import { inferTensorShape } from './tensorShapes';
 import { DiagnosticAddendum } from '../common/diagnostic';
 import { DiagnosticRule } from '../common/diagnosticRules';
 import { PythonVersion, pythonVersion3_10 } from '../common/pythonVersion';
@@ -258,7 +259,8 @@ export function validateBinaryOperation(
             type = result.type;
 
             if (operator === OperatorType.Power && type) {
-                const leftExpr = errorNode.nodeType === ParseNodeType.BinaryOperation ? errorNode.d.leftExpr : undefined;
+                const leftExpr =
+                    errorNode.nodeType === ParseNodeType.BinaryOperation ? errorNode.d.leftExpr : undefined;
                 const rightExpr =
                     errorNode.nodeType === ParseNodeType.BinaryOperation ? errorNode.d.rightExpr : undefined;
                 type = refineFloatPowerType(evaluator, errorNode, type, leftType, rightType, leftExpr, rightExpr);
@@ -677,6 +679,16 @@ export function getTypeOfAugmentedAssignment(
         }
 
         typeResult = { type, isIncomplete, overloadsUsedForCall, magicMethodDeprecationInfo: deprecatedInfo };
+    }
+
+    // x += 1, x *= y: the tensor's shape, worked out as for x + 1.
+    if (!typeResult.isIncomplete) {
+        const shapedType = inferTensorShape(node, typeResult.type, {
+            getType: (expr) => evaluator.getTypeOfExpression(expr).type,
+        });
+        if (shapedType !== typeResult.type) {
+            typeResult = { ...typeResult, type: shapedType };
+        }
     }
 
     evaluator.assignTypeToExpression(node.d.destExpr, typeResult, node.d.rightExpr);
