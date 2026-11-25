@@ -17,6 +17,7 @@ import {
     ExpressionNode,
     FunctionNode,
     IndexNode,
+    ModuleNode,
     ParameterNode,
     ParseNode,
     ParseNodeType,
@@ -25,8 +26,16 @@ import {
 } from '../parser/parseNodes';
 import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, printExpression } from './parseTreeUtils';
+import { getChildNodes } from './parseTreeWalker';
 import { ClassType, OverloadedType, Type, isClassInstance, isFunction, isOverloaded } from './types';
 import { isTupleClass, mapSubtypes, specializeTupleClass } from './typeUtils';
+
+// `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
+// (`# []` is a 0-d tensor: an editor types the closing bracket for you, so an empty pair
+// doesn't say anything was asked for.)
+export function isShapeMarker(comment: ShapeComment): boolean {
+    return comment.shape === '?';
+}
 
 // Gives the tensors in a type the shape: the type itself, the subtypes of a union, and
 // with `each`, every element of a tuple (`x, y = a, b  # each [B T]`).
@@ -91,8 +100,11 @@ export function getShapeCommentForTarget(nameNode: ParseNode): ShapeComment | un
 }
 
 function pickComment(comment: ShapeComment, inTuple: boolean): ShapeComment | undefined {
+    if (isShapeMarker(comment)) {
+        return undefined;
+    }
     if (inTuple) {
-        return comment.each ? { shape: comment.shape, each: false } : undefined;
+        return comment.each ? { ...comment, each: false } : undefined;
     }
     return comment.each ? undefined : comment;
 }
@@ -1221,4 +1233,46 @@ function getTorchFunctionName(node: CallNode, inference: ShapeInference): string
         return undefined;
     }
     return fullName.slice(fullName.lastIndexOf('.') + 1);
+}
+
+// The shape markers (`x = ...  # [?]`) of a file, each with the text the editor shows in
+// place of the `?` (at `offset`): the shape of what's assigned (`B, T, 1`), `?` where it
+// isn't known, or one shape per name of a tuple target (`B, T], [B, T, 1`; once when
+// they're all the same).
+export interface ShapeMarker {
+    offset: number;
+    text: string;
+}
+
+export function getShapeMarkers(parseTree: ModuleNode, getType: (node: ExpressionNode) => Type | undefined): ShapeMarker[] {
+    const markers: ShapeMarker[] = [];
+
+    const visit = (node: ParseNode) => {
+        if (node.nodeType === ParseNodeType.Assignment && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
+            const targets: ExpressionNode[] = [];
+            collectTargets(node.d.leftExpr, targets);
+            const shapes = targets.map((target) => {
+                const type = getType(target);
+                return type && isClassInstance(type) && type.priv.tensorShape !== undefined ? type.priv.tensorShape : '?';
+            });
+            const text = shapes.every((shape) => shape === shapes[0]) ? shapes[0] : shapes.join('], [');
+            markers.push({ offset: node.d.shapeComment.closeBracketOffset - 1, text: text ?? '?' });
+        }
+        getChildNodes(node).forEach((child) => child && visit(child));
+    };
+    visit(parseTree);
+
+    return markers;
+}
+
+function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {
+    if (node.nodeType === ParseNodeType.TypeAnnotation) {
+        collectTargets(node.d.valueExpr, targets);
+    } else if (node.nodeType === ParseNodeType.Tuple || node.nodeType === ParseNodeType.List) {
+        node.d.items.forEach((item) => collectTargets(item, targets));
+    } else if (node.nodeType === ParseNodeType.Unpack) {
+        collectTargets(node.d.expr, targets);
+    } else {
+        targets.push(node);
+    }
 }

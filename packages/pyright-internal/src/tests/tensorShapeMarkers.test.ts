@@ -1,0 +1,44 @@
+/*
+ * tensorShapeMarkers.test.ts
+ *
+ * The shape markers (`x = ...  # [?]`) an editor extension fills in with the worked-out shape.
+ */
+
+import assert from 'assert';
+import * as path from 'path';
+
+import { getShapeMarkers } from '../analyzer/tensorShapes';
+import { ConfigOptions } from '../common/configOptions';
+import { convertOffsetToPosition } from '../common/positionUtils';
+import { Uri } from '../common/uri/uri';
+import { UriEx } from '../common/uri/uriUtils';
+import { createProgram, resolveSampleFilePath } from './testUtils';
+
+test('a # [?] marker gets the shape worked out for the line', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const program = createProgram(configOptions);
+    const fileUri = UriEx.file(resolveSampleFilePath(path.join('based_tensor_shapes', 'markers.py')));
+    program.setTrackedFiles([fileUri]);
+    const parseResults = program.getParseResults(fileUri)!;
+    const evaluator = program.evaluator!;
+    const text = parseResults.text;
+
+    const markers = getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
+        (marker) => {
+            const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
+            assert.strictEqual(text[marker.offset], '?');
+            return `${position.line + 1}: ${marker.text}`;
+        }
+    );
+    program.dispose();
+
+    assert.deepStrictEqual(markers, [
+        '6: C, B, T, V',
+        '9: B, T, 1', // after the closing ) of a statement over several lines
+        '10: B, T', // one shape for both names
+        '11: C, B, T, V], [B, T+1', // one per name
+        '12: ?', // not worked out
+        '13: ?', // not a tensor
+    ]);
+});

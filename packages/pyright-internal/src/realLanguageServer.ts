@@ -45,6 +45,8 @@ import { FileWatcherHandler } from './common/fileWatcher';
 import version from './version.json';
 import { PartialStubService } from './partialStubService';
 import { Commands } from './commands/commands';
+import { getShapeMarkers } from './analyzer/tensorShapes';
+import { convertOffsetToPosition } from './common/positionUtils';
 
 const maxAnalysisTimeInForeground = { openFilesTimeInMs: 50, noOpenFilesTimeInMs: 200 };
 
@@ -101,7 +103,12 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                 supportedCodeActions: [CodeActionKind.QuickFix, CodeActionKind.SourceOrganizeImports],
                 // TODO: all the other commands are registered in the vscode extension because they seem to have client side logic
                 // for some reason
-                supportedCommands: [Commands.createTypeStub, Commands.restartServer, Commands.writeBaseline],
+                supportedCommands: [
+                    Commands.createTypeStub,
+                    Commands.restartServer,
+                    Commands.writeBaseline,
+                    Commands.tensorShapes,
+                ],
             },
             connection
         );
@@ -302,7 +309,35 @@ export abstract class RealLanguageServer extends LanguageServerBase {
     }
 
     protected executeCommand(params: ExecuteCommandParams, token: CancellationToken): Promise<any> {
+        if (params.command === Commands.tensorShapes) {
+            return this._getTensorShapes(params, token);
+        }
         return this.controller.execute(params, token);
+    }
+
+    private async _getTensorShapes(params: ExecuteCommandParams, token: CancellationToken) {
+        const uriString = params.arguments?.[0];
+        if (typeof uriString !== 'string') {
+            return [];
+        }
+        const uri = this.convertLspUriStringToUri(uriString);
+        const workspace = await this.getWorkspaceForFile(uri);
+        if (workspace.disableLanguageServices) {
+            return [];
+        }
+        return workspace.service.run((program) => {
+            const parseResults = program.getParseResults(uri);
+            const evaluator = program.evaluator;
+            if (!parseResults || !evaluator) {
+                return [];
+            }
+            return getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
+                (marker) => {
+                    const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
+                    return { line: position.line, character: position.character, text: marker.text };
+                }
+            );
+        }, token);
     }
 
     protected isLongRunningCommand(command: string): boolean {

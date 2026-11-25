@@ -21,6 +21,9 @@ reveal_type(frames, expected_text="Tensor[B, T, C, H, W]")
 scalar = make()  # []
 reveal_type(scalar, expected_text="Tensor[]")
 
+marked = make()  # [?] marks where an editor shows the shape: no shape of its own
+reveal_type(marked, expected_text="Tensor")
+
 same = logits
 reveal_type(same, expected_text="Tensor[C B T V]")
 

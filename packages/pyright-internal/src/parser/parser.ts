@@ -5109,7 +5109,11 @@ export class Parser {
             return undefined;
         }
 
-        return { shape: match[2].trim(), each: !!match[1] };
+        return {
+            shape: match[2].trim(),
+            each: !!match[1],
+            closeBracketOffset: curToken.start + curToken.length + match[0].length - 1,
+        };
     }
 
     private _parseVariableTypeAnnotationComment(): ExpressionNode | undefined {

@@ -424,6 +424,7 @@ import {
     getParamShapeFromDocstring,
     getShapeCommentForTarget,
     inferTensorShape,
+    isShapeMarker,
     removeTensorShapes,
 } from './tensorShapes';
 import { Commands } from '../commands/commands';
@@ -19371,7 +19372,7 @@ export function createTypeEvaluator(
         }
 
         // A shape comment (`x = f()  # [B T]`) gives the assigned tensors that shape.
-        if (node.d.shapeComment) {
+        if (node.d.shapeComment && !isShapeMarker(node.d.shapeComment)) {
             rightHandType = applyShapeComment(rightHandType, node.d.shapeComment);
         }
 

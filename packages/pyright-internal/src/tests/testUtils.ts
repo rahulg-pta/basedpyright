@@ -109,7 +109,7 @@ export function parseSampleFile(
 
 type ConfigOptionsArg = ConfigOptions | ((serviceProvider: ServiceProvider) => ConfigOptions);
 
-const createProgram = (
+export const createProgram = (
     configOptions: ConfigOptionsArg = new ConfigOptions(Uri.empty()),
     console?: ConsoleInterface
 ) => {

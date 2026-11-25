@@ -1063,9 +1063,14 @@ export interface AssignmentNode extends ParseNodeBase<ParseNodeType.Assignment> 
 // A comment that starts with a bracket after an assignment or a variable annotation
 // (`# [B, T, E]`, `# each [B T]`) gives the assigned tensors that shape: the text
 // inside the brackets, kept as written. `each` gives every element of a tuple the shape.
+// `# [?]` gives no shape: it marks where the editor shows the shape the fork works out
+// (see getShapeMarkers).
 export interface ShapeComment {
     shape: string;
     each: boolean;
+
+    // The offset of the closing bracket.
+    closeBracketOffset: number;
 }
 
 export namespace AssignmentNode {
