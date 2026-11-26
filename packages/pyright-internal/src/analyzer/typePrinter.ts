@@ -1169,6 +1169,11 @@ function printObjectTypeForClassInternal(
         return `${objName}[${type.priv.tensorShape}]`;
     }
 
+    // A module with a signature comment prints it: Linear([..., E]) -> [..., V].
+    if (type.priv.tensorSignature !== undefined) {
+        return `${objName}${type.priv.tensorSignature}`;
+    }
+
     // An nn.ModuleList built from modules prints their type: ModuleList[Block].
     if (type.priv.torchModuleListElement && ClassType.isTorchModuleList(type)) {
         const elementText = printTypeInternal(
@@ -1196,6 +1201,11 @@ function printObjectTypeForClassInternal(
                 importTracker
             )
         );
+        // In a hover, one module per line, as a formatter lays out the call that built it.
+        if ((printTypeFlags & PrintTypeFlags.MultilineKnownEntries) !== 0 && moduleTexts.length > 0) {
+            const lines = moduleTexts.map((text) => `    ${text.replace(/\n/g, '\n    ')},`);
+            return `${objName}[\n${lines.join('\n')}\n]`;
+        }
         return `${objName}[${moduleTexts.join(', ')}]`;
     }
 

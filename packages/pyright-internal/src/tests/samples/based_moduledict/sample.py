@@ -9,9 +9,9 @@ dev = torch.device()
 
 # Built from dict(k=v, ...) or a dict display.
 core = nn.ModuleDict(dict(tau=nn.Linear(1, D), pos=nn.Embedding(3, D), act=nn.ReLU()))
-reveal_type(core, expected_text="ModuleDict[{'tau': Linear, 'pos': Embedding, 'act': ReLU}]")
+reveal_type(core, expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [..., D], 'pos': Embedding, 'act': ReLU([...]) -> [...]}]")
 display = nn.ModuleDict({"tau": nn.Linear(1, D), "act": nn.ReLU()})
-reveal_type(display, expected_text="ModuleDict[{'tau': Linear, 'act': ReLU}]")
+reveal_type(display, expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [..., D], 'act': ReLU([...]) -> [...]}]")
 
 # Reads with a literal key give that key's type.
 assert_type(core["tau"], nn.Linear)
@@ -28,14 +28,14 @@ def read(key: str):
 
 # Methods that return self (declared to return Self) keep the shape.
 moved = nn.ModuleDict({"body": nn.Linear(1, D)}).to(dev)
-reveal_type(moved, expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.to(torch.float32), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.to(torch.Tensor()), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.cuda(), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.cpu(), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.train(), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.eval(), expected_text="ModuleDict[{'body': Linear}]")
-reveal_type(moved.requires_grad_(False), expected_text="ModuleDict[{'body': Linear}]")
+reveal_type(moved, expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.to(torch.float32), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.to(torch.Tensor()), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.cuda(), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.cpu(), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.train(), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.eval(), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
+reveal_type(moved.requires_grad_(False), expected_text="ModuleDict[{'body': Linear([..., 1]) -> [..., D]}]")
 assert_type(moved.cuda().train(False).to(dev)["body"], nn.Linear)
 # This should generate an error.
 moved.eval()["bdy"]
@@ -44,10 +44,10 @@ moved.eval()["bdy"]
 # update() with known keys adds them, as |= would for a dict.
 enc = nn.ModuleDict(dict(convs=nn.Sequential(), out=nn.Linear(128, 8)))
 enc.update(dict(film=nn.Linear(8, 256)))
-reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': Linear, 'film': Linear}]")
+reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': Linear([..., 128]) -> [..., 8], 'film': Linear([..., 8]) -> [..., 256]}]")
 assert_type(enc["film"], nn.Linear)
 enc.update({"out": nn.ReLU(), "head": nn.Embedding(3, D)})
-reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': ReLU, 'film': Linear, 'head': Embedding}]")
+reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': ReLU([...]) -> [...], 'film': Linear([..., 8]) -> [..., 256], 'head': Embedding}]")
 
 
 def update_unknown(mapping: dict[str, nn.Module]):
@@ -58,7 +58,7 @@ def update_unknown(mapping: dict[str, nn.Module]):
     b = nn.ModuleDict({"x": nn.Linear(1, D)})
     alias = b
     alias.update({"y": nn.ReLU()})
-    reveal_type(b, expected_text="ModuleDict[{'x': Linear}]")
+    reveal_type(b, expected_text="ModuleDict[{'x': Linear([..., 1]) -> [..., D]}]")
 
 
 # Any other write or mutation makes it a plain ModuleDict, so reads fall back to Module.
@@ -100,14 +100,14 @@ def branches(flag: bool):
     reveal_type(b, expected_text="ModuleDict")
 
     c = nn.ModuleDict({"x": nn.Linear(1, D)}) if flag else nn.ModuleDict({"x": nn.ReLU()})
-    reveal_type(c, expected_text="ModuleDict[{'x': Linear | ReLU}]")
+    reveal_type(c, expected_text="ModuleDict[{'x': Linear([..., 1]) -> [..., D] | ReLU([...]) -> [...]}]")
 
 
 # A global read in a function has the keys of the code above the function, as for a
 # dict. Code that runs before the call may add keys, so a missing one isn't an error.
 def draw():
-    reveal_type(core, expected_text="ModuleDict[{'tau': Linear, 'pos': Embedding, 'act': ReLU}]")
-    reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': ReLU, 'film': Linear, 'head': Embedding}]")
+    reveal_type(core, expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [..., D], 'pos': Embedding, 'act': ReLU([...]) -> [...]}]")
+    reveal_type(enc, expected_text="ModuleDict[{'convs': Sequential, 'out': ReLU([...]) -> [...], 'film': Linear([..., 8]) -> [..., 256], 'head': Embedding}]")
     assert_type(enc["film"], nn.Linear)
     assert_type(enc["not_yet"], nn.Module)
     return core["tau"]
@@ -120,7 +120,7 @@ twice = nn.ModuleDict({"b": nn.ReLU()})
 
 
 def read_twice():
-    reveal_type(twice, expected_text="ModuleDict[{'b': ReLU}]")
+    reveal_type(twice, expected_text="ModuleDict[{'b': ReLU([...]) -> [...]}]")
 
 
 later = nn.ModuleDict({"a": nn.Linear(1, D)})
@@ -128,7 +128,7 @@ later = nn.ModuleDict({"a": nn.Linear(1, D)})
 
 def read_later():
     # Read top to bottom: an assignment below the function doesn't change it.
-    reveal_type(later, expected_text="ModuleDict[{'a': Linear}]")
+    reveal_type(later, expected_text="ModuleDict[{'a': Linear([..., 1]) -> [..., D]}]")
 
 
 later = nn.ModuleDict({"b": nn.ReLU()})
@@ -168,7 +168,7 @@ def unchanged(mapping: dict[str, nn.Module], name: str):
 # A dict comprehension over a fixed set of literal keys gives its keys too.
 def from_comprehension():
     heads = nn.ModuleDict({k: nn.ReLU() for k in ["a", "b"]})
-    reveal_type(heads, expected_text="ModuleDict[{'a': ReLU, 'b': ReLU}]")
+    reveal_type(heads, expected_text="ModuleDict[{'a': ReLU([...]) -> [...], 'b': ReLU([...]) -> [...]}]")
 
 
 class MyDict(nn.ModuleDict): ...

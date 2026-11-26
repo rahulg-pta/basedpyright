@@ -228,9 +228,9 @@ probs = F.softmax(vl, -1)
 reveal_type(torch.multinomial(probs[:, -1], num_samples=1), expected_text="Tensor[B, 1]")
 reveal_type(probs[:, -1].multinomial(1), expected_text="Tensor[B, 1]")
 
-# Slices with names aren't worked out: x[i : i + n] is shorter at the end.
+# Slices with names are at most their length: x[:n] is shorter when x has fewer rows.
 def first_rows(n_rows: int) -> None:
-    reveal_type(vl[:n_rows], expected_text="Tensor")
+    reveal_type(vl[:n_rows], expected_text="Tensor[≤n_rows, T, V]")
 
 
 reveal_type(vl[: 1 + 2], expected_text="Tensor[3, T, V]")  # a known int is fine
@@ -255,3 +255,25 @@ class Pool(nn.Module):
 
 reveal_type(Head()(q), expected_text="Tensor[B, T, V]")
 reveal_type(Pool()(q), expected_text="Tensor[B, T]")
+
+
+# A slice with names can run past the end: at most its length. Literal slices stay exact.
+def windows(xs: Tensor, d: Tensor, ix: Tensor, i: int, n: int):
+    # xs: [N, T]
+    # d: [N]
+    # ix: [B]
+    reveal_type(xs[i : i + n], expected_text="Tensor[≤n, T]")
+    reveal_type(xs[:n], expected_text="Tensor[≤n, T]")
+    reveal_type(xs[i:], expected_text="Tensor[≤N, T]")
+    reveal_type(xs[i:n], expected_text="Tensor[≤(n-i), T]")
+    reveal_type(xs[i:-1], expected_text="Tensor")
+    reveal_type(xs[1:3], expected_text="Tensor[2, T]")
+    # stack over a comprehension: as many as what's iterated (a tensor's rows, a range).
+    reveal_type(torch.stack([d[j : j + n] for j in ix]), expected_text="Tensor[B, ≤n]")
+    reveal_type(torch.stack([xs[k] for k in range(n)], dim=1), expected_text="Tensor[T, n]")
+    # At most B against B broadcasts to at most B; `<=` in a comment reads as ≤.
+    a = xs[i : i + n]
+    b = torch.zeros(n, 4)  # [n, T]
+    reveal_type(a + b, expected_text="Tensor[≤n, T]")
+    c = torch.zeros(3, 4)  # [<= B, T]
+    reveal_type(c, expected_text="Tensor[≤B, T]")

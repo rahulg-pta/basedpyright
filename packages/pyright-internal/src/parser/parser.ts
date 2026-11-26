@@ -2235,6 +2235,20 @@ export class Parser {
         if (leadingComments.length > 0) {
             functionNode.d.leadingComments = leadingComments;
         }
+        const outLine = this._getOutLine(suite);
+        if (outLine) {
+            functionNode.d.outLine = outLine;
+        }
+        const returnShapeComment = this._getLineEndShapeComment(suite.start + 1, /* allowComma */ false);
+        if (returnShapeComment) {
+            functionNode.d.returnShapeComment = returnShapeComment;
+        }
+        paramList.forEach((param) => {
+            const shapeComment = this._getLineEndShapeComment(param.start + param.length, /* allowComma */ true);
+            if (shapeComment) {
+                param.d.shapeComment = shapeComment;
+            }
+        });
 
         functionNode.d.params = paramList;
         paramList.forEach((param) => {
@@ -3256,12 +3270,13 @@ export class Parser {
             }
         }
 
-        // A shape comment after the line's last assignment or variable annotation.
+        // A shape comment after the line's last assignment, variable annotation or return.
         const lastStatement = statement.d.statements[statement.d.statements.length - 1];
         if (
             lastStatement &&
             (lastStatement.nodeType === ParseNodeType.Assignment ||
-                lastStatement.nodeType === ParseNodeType.TypeAnnotation)
+                lastStatement.nodeType === ParseNodeType.TypeAnnotation ||
+                (lastStatement.nodeType === ParseNodeType.Return && lastStatement.d.expr))
         ) {
             const shapeComment = this._getShapeComment();
             if (shapeComment) {
@@ -5101,6 +5116,66 @@ export class Parser {
 
     // The comment lines at the top of a function's body, before its first statement (a
     // docstring doesn't count), each without its `#`.
+    // A shape comment that ends the line from `offset`, with nothing but a comma (if allowed)
+    // before it: `x: Tensor,  # [B, T]` after a parameter, `  # [B, T, V]` after a def's colon.
+    private _getLineEndShapeComment(offset: number, allowComma: boolean): ShapeComment | undefined {
+        const contents = this._fileContents!;
+        let lineEnd = contents.indexOf('\n', offset);
+        if (lineEnd < 0) {
+            lineEnd = contents.length;
+        }
+        const text = contents.slice(offset, lineEnd);
+        const match = text.match(allowComma ? /^([ \t]*,?[ \t]*)(#[ \t]*)(.*)$/ : /^([ \t]*)(#[ \t]*)(.*)$/);
+        const parsed = match ? ShapeComment.parse(match[3]) : undefined;
+        if (!match || !parsed) {
+            return undefined;
+        }
+        const { closeIndex, length, ...comment } = parsed;
+        const commentStart = offset + match[1].length;
+        const shapeStart = commentStart + match[2].length;
+        return {
+            ...comment,
+            closeBracketOffset: shapeStart + closeIndex,
+            commentStart,
+            commentEnd: shapeStart + length,
+        };
+    }
+
+    // The first `out:` (or `returns:`) line among the docstring's lines and the top comments.
+    private _getOutLine(suite: SuiteNode): { start: number; shapeStart: number; text: string } | undefined {
+        const end = this._getLeadingRegionEnd(suite);
+        let offset = suite.start;
+        for (const line of this._fileContents!.slice(suite.start, end).split(/(?<=\n)/)) {
+            const match = line.match(/^(\s*)((?:#\s*)?(?:out|returns?)\s*:)([^\r\n]*)/);
+            if (match) {
+                return {
+                    start: offset + match[1].length,
+                    shapeStart: offset + match[1].length + match[2].length,
+                    text: match[3],
+                };
+            }
+            offset += line.length;
+        }
+        return undefined;
+    }
+
+    private _getLeadingRegionEnd(suite: SuiteNode): number {
+        let end = suite.start + suite.length;
+        for (let index = 0; index < suite.d.statements.length; index++) {
+            const statement = suite.d.statements[index];
+            const isDocString =
+                index === 0 &&
+                statement.nodeType === ParseNodeType.StatementList &&
+                statement.d.statements.length === 1 &&
+                statement.d.statements[0].nodeType === ParseNodeType.StringList;
+            if (!isDocString) {
+                end = statement.start;
+                break;
+            }
+        }
+        return end;
+    }
+
     private _getLeadingComments(suite: SuiteNode): string[] {
         let end = suite.start + suite.length;
         for (let index = 0; index < suite.d.statements.length; index++) {

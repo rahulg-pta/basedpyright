@@ -48,10 +48,10 @@ assert_type(Custom()(1), str)
 # A Sequential built from modules remembers them, and calling it runs the argument
 # through each one (torch's Sequential.forward has no annotations).
 mlp = nn.Sequential(nn.Linear(4, 16), nn.ReLU(), nn.Linear(16, 4))
-reveal_type(mlp, expected_text="Sequential[Linear, ReLU, Linear]")
+reveal_type(mlp, expected_text="Sequential[Linear([..., 4]) -> [..., 16], ReLU([...]) -> [...], Linear([..., 16]) -> [..., 4]]")
 assert_type(mlp(x), torch.Tensor)
 assert_type(nn.Sequential(mlp, Block())(x), tuple[torch.Tensor, float])
-reveal_type(mlp.to(torch.device()), expected_text="Sequential[Linear, ReLU, Linear]")
+reveal_type(mlp.to(torch.device()), expected_text="Sequential[Linear([..., 4]) -> [..., 16], ReLU([...]) -> [...], Linear([..., 16]) -> [..., 4]]")
 
 # A module that can't take what the one before returns leaves the declared type.
 reveal_type(nn.Sequential(Block(), nn.Linear(4, 4))(x), expected_text="Unknown")
@@ -98,7 +98,7 @@ def make_backbone() -> nn.Sequential:
     return nn.Sequential(nn.Linear(3, 8), nn.ReLU(), nn.Linear(8, 4))
 
 
-reveal_type(make_backbone(), expected_text="Sequential[Linear, ReLU, Linear]")
+reveal_type(make_backbone(), expected_text="Sequential[Linear([..., 3]) -> [..., 8], ReLU([...]) -> [...], Linear([..., 8]) -> [..., 4]]")
 assert_type(make_backbone().to(torch.device())(x), torch.Tensor)
 
 
@@ -132,7 +132,7 @@ def pick(flag: bool):
     return nn.Sequential(nn.Linear(3, 8)) if flag else nn.Sequential(nn.ReLU())
 
 
-reveal_type(pick(True), expected_text="Sequential[Linear] | Sequential[ReLU]")
+reveal_type(pick(True), expected_text="Sequential[Linear([..., 3]) -> [..., 8]] | Sequential[ReLU([...]) -> [...]]")
 
 
 # A `-> nn.ModuleDict` annotation keeps the keys the body builds, as `-> dict` does.
@@ -141,5 +141,5 @@ def make_heads() -> nn.ModuleDict:
     return heads
 
 
-reveal_type(make_heads(), expected_text="ModuleDict[{'tau': Linear, 'act': ReLU}]")
+reveal_type(make_heads(), expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [..., 4], 'act': ReLU([...]) -> [...]}]")
 assert_type(make_heads()["act"], nn.ReLU)

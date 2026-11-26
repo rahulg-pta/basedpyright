@@ -421,10 +421,12 @@ import {
 import {
     applyShapeComment,
     applyTensorShape,
+    getIteratedTensorShape,
     getParamShapeFromDocstring,
     getReturnShapeFromDocstring,
     getShapeCommentForTarget,
     inferTensorShape,
+    applySignatureToShapes,
     isShapeMarker,
     removeTensorShapes,
 } from './tensorShapes';
@@ -1634,9 +1636,10 @@ export function createTypeEvaluator(
 
         // A tensor's shape, worked out from a call, an index, an operator or an attribute
         // (logp[-1], x.sum(-1), a * b, x.T); a call's result loses a shape it got otherwise.
+        // An incomplete result gets one too, from what's known so far: the shapeless type
+        // could otherwise stick when a later line is the first thing asked about.
         if (
             (flags & EvalFlags.TypeExpression) === 0 &&
-            !typeResult.isIncomplete &&
             (node.nodeType === ParseNodeType.Call ||
                 node.nodeType === ParseNodeType.Index ||
                 node.nodeType === ParseNodeType.UnaryOperation ||
@@ -3566,6 +3569,26 @@ export function createTypeEvaluator(
         let isValidIterator = true;
         let isIncomplete = typeResult.isIncomplete;
 
+        // A tensor with a shape iterates over its first dim: [3, B, T] gives tensors of [B, T].
+        if (
+            !isAsync &&
+            isClassInstance(typeResult.type) &&
+            ClassType.isTorchTensor(typeResult.type) &&
+            typeResult.type.priv.tensorShape !== undefined
+        ) {
+            const elementShape = getIteratedTensorShape(typeResult.type.priv.tensorShape);
+            const plain = getTypeOfIterator(
+                { ...typeResult, type: ClassType.cloneForTensorShape(typeResult.type, undefined) },
+                isAsync,
+                errorNode,
+                emitNotIterableError
+            );
+            if (plain && elementShape !== undefined && isClassInstance(plain.type) && ClassType.isTorchTensor(plain.type)) {
+                return { ...plain, type: ClassType.cloneForTensorShape(plain.type, elementShape) };
+            }
+            return plain;
+        }
+
         // An nn.ModuleList that remembers its module type iterates as that type.
         if (
             !isAsync &&
@@ -4184,7 +4207,7 @@ export function createTypeEvaluator(
         // (`q, k, v = (f(t) for t in qkv)  # each [B, nh, T, hs]`).
         const shapeComment = getShapeCommentForTarget(nameNode);
         if (shapeComment) {
-            const shapedType = applyTensorShape(typeResult.type, shapeComment.shape);
+            const shapedType = applyShapeComment(typeResult.type, shapeComment);
             if (shapedType !== typeResult.type) {
                 typeResult = { ...typeResult, type: shapedType };
             }
@@ -12729,6 +12752,17 @@ export function createTypeEvaluator(
                 return undefined;
             }
             current = moduleResult.returnType;
+
+            // A module with a tensor signature gives the shape it maps the input's to.
+            const signature = isClassInstance(module) ? module.priv.tensorSignature : undefined;
+            if (signature !== undefined && current) {
+                current =
+                    applySignatureToShapes(
+                        signature,
+                        [isClassInstance(input) ? input.priv.tensorShape : undefined],
+                        current
+                    ) ?? current;
+            }
         }
         return current;
     }
@@ -17401,7 +17435,9 @@ export function createTypeEvaluator(
             typeErrors = true;
         }
 
-        let elementType = removeTensorShapes(elementTypeResult.type);
+        // A generator's elements keep their tensor shapes: unlike a list, nothing can be added to
+        // it later (`q, k, v = (rearrange(t, ...) for t in qkv)`).
+        let elementType = elementTypeResult.type;
         if (!expectedEntryType || !containsLiteralType(expectedEntryType)) {
             elementType = stripLiteralValue(elementType);
         }
@@ -22053,6 +22089,12 @@ export function createTypeEvaluator(
 
                                         let returnType = returnTypeResult.type;
 
+                                        // A shape comment on the return (`return x  # [B, T]`).
+                                        const returnShape = returnNode.d.shapeComment;
+                                        if (returnShape && !isShapeMarker(returnShape)) {
+                                            returnType = applyShapeComment(returnType, returnShape);
+                                        }
+
                                         // If the type is a special form, use the special form instead.
                                         if (returnType.props?.specialForm) {
                                             returnType = returnType.props.specialForm;
@@ -23211,6 +23253,13 @@ export function createTypeEvaluator(
         if (typeAnnotation) {
             const param = functionNode.d.params[paramIndex];
             let annotatedType = getTypeOfParamAnnotation(typeAnnotation, functionNode.d.params[paramIndex].d.category);
+
+            // A shape line `name: [shape]`, as where the function's type is built: a parameter
+            // evaluated on its own (an editor's first request in a file) needs it too.
+            const paramShape = getParamShapeFromDocstring(param);
+            if (paramShape !== undefined) {
+                annotatedType = applyTensorShape(annotatedType, paramShape);
+            }
 
             const liveTypeVarScopes = getTypeVarScopesForNode(param);
             annotatedType = makeTypeVarsBound(annotatedType, liveTypeVarScopes);
@@ -26368,7 +26417,10 @@ export function createTypeEvaluator(
             if (result.isIncomplete) {
                 return undefined;
             }
-            returnTypes.push(result.type);
+            const returnShape = returnNode.d.shapeComment;
+            returnTypes.push(
+                returnShape && !isShapeMarker(returnShape) ? applyShapeComment(result.type, returnShape) : result.type
+            );
         }
 
         return returnTypes.length > 0 ? combineTypes(returnTypes) : undefined;

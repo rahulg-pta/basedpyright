@@ -1,0 +1,111 @@
+"""Shapes through layers, from sizes and through einops.
+
+dims:
+    B = batch_size   batch size
+    T = block_size   context length
+    E = n_embed      embedding size
+    V = vocab_size   tokens in the vocabulary
+    nh = n_head      attention heads
+    hs = E/nh        head size
+"""
+
+import torch
+import torch.nn.functional as F
+from einops import rearrange
+from torch import Tensor, nn
+
+
+class ResidualProj(nn.Linear):
+    """A Linear without its own forward: it keeps Linear's signature."""
+
+
+class Config:
+    n_embed: int
+    vocab_size: int
+    n_head: int
+
+
+# Layers get a signature from their arguments, with the legend's letters for the sizes
+# (cfg.n_embed, self.n_embed and n_embed are all E), or the size as written.
+class Model(nn.Module):
+    def __init__(self, cfg: Config, hidden: int):
+        super().__init__()
+        self.n_head = cfg.n_head
+        self.tok = nn.Embedding(cfg.vocab_size, cfg.n_embed)
+        self.qkv = nn.Linear(cfg.n_embed, 3 * cfg.n_embed)
+        self.proj = ResidualProj(cfg.n_embed, cfg.n_embed)
+        self.ln = nn.LayerNorm(cfg.n_embed)
+        self.head = nn.Linear(cfg.n_embed, cfg.vocab_size, bias=False)
+        self.mlp = nn.Sequential(nn.Linear(cfg.n_embed, hidden), nn.ReLU(), nn.Linear(hidden, cfg.n_embed))
+        self.blocks = nn.ModuleList([nn.Linear(cfg.n_embed, cfg.n_embed) for _ in range(2)])
+        # A signature comment says it outright (and wins over the inferred one).
+        self.odd = nn.Linear(cfg.n_embed, cfg.n_embed)  # ([..., E]) -> [..., 2*E]
+        reveal_type(self.tok, expected_text="Embedding([...]) -> [..., E]")
+        reveal_type(self.qkv, expected_text="Linear([..., E]) -> [..., 3*E]")
+        reveal_type(self.proj, expected_text="ResidualProj([..., E]) -> [..., E]")
+        reveal_type(self.ln, expected_text="LayerNorm([...]) -> [...]")
+        reveal_type(nn.Linear(cfg.n_embed, hidden), expected_text="Linear([..., E]) -> [..., hidden]")
+
+    def forward(
+        self,
+        idx: Tensor,  # [B, T]
+    ) -> Tensor:  # [B, T, V]
+        x = self.tok(idx)
+        reveal_type(x, expected_text="Tensor[B, T, E]")
+        reveal_type(self.ln(x), expected_text="Tensor[B, T, E]")
+        reveal_type(self.mlp(x), expected_text="Tensor[B, T, E]")
+        reveal_type(self.odd(x), expected_text="Tensor[B, T, 2*E]")
+        for block in self.blocks:
+            x = block(x)
+        reveal_type(x, expected_text="Tensor[B, T, E]")
+
+        # einops: the pattern's names take the input's dims; a group works out its one unknown part.
+        qkv = rearrange(self.qkv(x), "b t (three e) -> three b t e", three=3)
+        reveal_type(qkv, expected_text="Tensor[3, B, T, E]")
+        q, k, v = (rearrange(t, "b t (nh hs) -> b nh t hs", nh=self.n_head) for t in qkv)
+        reveal_type(q, expected_text="Tensor[B, nh, T, hs]")  # E/nh, named by the legend's hs
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        reveal_type(out, expected_text="Tensor[B, nh, T, hs]")
+        out = rearrange(out, "b nh t hs -> b t (nh hs)")
+        reveal_type(out, expected_text="Tensor[B, T, E]")  # nh*hs is E again
+        reveal_type(rearrange(x, "b t e -> (b t) e"), expected_text="Tensor[B*T, E]")
+        return self.head(self.ln(self.proj(out)))
+
+
+reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text="Tensor[B, T, V]")
+
+
+# Tensors made from sizes.
+def made(batch_size: int, block_size: int, n: int):
+    reveal_type(torch.zeros(batch_size, n), expected_text="Tensor[B, n]")
+    reveal_type(torch.ones(4, block_size), expected_text="Tensor[4, T]")
+    reveal_type(torch.randint(10, (batch_size,)), expected_text="Tensor[B]")
+    reveal_type(torch.arange(block_size), expected_text="Tensor[T]")
+    reveal_type(torch.arange(1, block_size + 1), expected_text="Tensor[T]")
+    reveal_type(torch.arange(0, n, 2), expected_text="Tensor")  # a step: no shape
+    reveal_type(torch.full((batch_size, n), 0.5), expected_text="Tensor[B, n]")
+    reveal_type(torch.eye(n), expected_text="Tensor[n, n]")
+
+
+# The return's shape from the returns, for `# out:` and `# [?]` (see markers.py).
+def pair(
+    x: Tensor,  # [B, T]
+    w,  # [T, V]
+):
+    return x @ w, x
+
+
+reveal_type(pair(torch.zeros(1, 2), torch.zeros(2, 3)), expected_text="tuple[Tensor[B, V], Tensor[B, T]]")
+
+
+# A return's trailing comment shapes what it returns, as for an assignment.
+def written(x: Tensor) -> Tensor:
+    return x.float()  # [N, M]
+
+
+def written_tuple(x: Tensor):
+    return x, x  # [N], [M]
+
+
+reveal_type(written(torch.zeros(1)), expected_text="Tensor[N, M]")
+reveal_type(written_tuple(torch.zeros(1)), expected_text="tuple[Tensor[N], Tensor[M]]")

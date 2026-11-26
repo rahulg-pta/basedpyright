@@ -406,6 +406,14 @@ test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:
     validateResults(analysisResults, 0);
 });
 
+test('tensor shapes through layers, from sizes and through einops', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/layers.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
@@ -423,11 +431,15 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         .filter((info) => info.getRule() === DiagnosticRule.reportRedundantShapeComment)
         .map((info) => `${info.range.start.line + 1}:${info.range.start.character}-${info.range.end.character} ${info.message}`);
     assert.deepStrictEqual(lines, [
+        '5:31-42 Shape comment "[B, T, V]" can be removed: the shape is worked out without it', // from randn's sizes
         '6:32-43 Shape comment "[B, T, V]" can be removed: the shape is worked out without it',
         '7:23-32 Shape comment "[B T V]" can be removed: the shape is worked out without it', // spaces or commas
         '8:22-30 Shape comment "[B, V]" can be removed: the shape is worked out without it',
         '11:39-52 Shape comment "each [T, V]" can be removed: the shape is worked out without it',
         '12:34-53 Shape comment "[B, T, V], [T, V]" can be removed: the shape is worked out without it',
+        '13:40-53 Shape comment "each [T, V]" can be removed: the shape is worked out without it', // a generator's elements
+        '19:4-17 Shape comment "[B, T]" can be removed: the shape is worked out without it', // an `out:` line
+        '31:20-28 Shape comment "[B, T]" can be removed: the shape is worked out without it', // after the signature's colon
     ]);
 });
 

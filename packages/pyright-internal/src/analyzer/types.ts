@@ -893,6 +893,12 @@ export interface ClassDetailsPriv {
     // assignability ignores it and operations on the tensor give a plain Tensor.
     tensorShape?: string | undefined;
 
+    // A callable instance's (an nn.Module's) tensor signature, from a signature comment
+    // (`self.lm_head = nn.Linear(E, V)  # ([..., E]) -> [..., V]`): the text as printed.
+    // A call matches its arguments' shapes against the inputs and gives the outputs. Prints
+    // as Linear([..., E]) -> [..., V]; part of the type's identity, like known entries.
+    tensorSignature?: string | undefined;
+
     // A numpy ndarray of matplotlib Axes from plt.subplots(3, 1) or fig.subplots(2, 3), or
     // its .flat (a numpy flatiter): the Axes type and the number of dimensions (1 or 2;
     // always 1 for a flatiter). Indexing to an element or iterating it gives Axes rather
@@ -1175,6 +1181,12 @@ export namespace ClassType {
         return newClassType;
     }
 
+    export function cloneForTensorSignature(classType: ClassType, signature: string | undefined): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorSignature = signature;
+        return newClassType;
+    }
+
     export function cloneForTorchSequentialModules(classType: ClassType, modules: Type[]): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.torchSequentialModules = modules;
@@ -1190,6 +1202,15 @@ export namespace ClassType {
     ): boolean {
         // A tensor's shape counts as well.
         if (type1.priv.tensorShape !== type2.priv.tensorShape) {
+            return false;
+        }
+        // A module's signature counts only when both have one: every nn.Linear gets one from its
+        // arguments, and assert_type(layer, nn.Linear) still holds.
+        if (
+            type1.priv.tensorSignature !== undefined &&
+            type2.priv.tensorSignature !== undefined &&
+            type1.priv.tensorSignature !== type2.priv.tensorSignature
+        ) {
             return false;
         }
 
@@ -4358,6 +4379,17 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                         return;
                     }
                 }
+            }
+
+            // Two modules with different signatures (Linear(a, b) if c else Linear(b, a)) are
+            // one module whose signature isn't known.
+            if (
+                type.priv.tensorSignature !== undefined &&
+                typeToAdd.priv.tensorSignature !== undefined &&
+                isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
+            ) {
+                unionType.priv.subtypes[i] = ClassType.cloneForTensorSignature(type, undefined);
+                return;
             }
 
             // Two tensors with different shapes (after branches, or a loop that slices x

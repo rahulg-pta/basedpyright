@@ -40,5 +40,11 @@ test('a # [?] marker gets the shape worked out for the line', () => {
         '11: C, B, T, V], [B, T+1', // one per name
         '12: ?', // not worked out
         '13: ?', // not a tensor
+        '19: B, T', // an annotated parameter's shape line, evaluated on demand
+        '25: B, T', // `# out: [?]`
+        '33: each B, T', // a docstring's `out: [?]` over a tuple
+        '40: each B, T', // names first: `out: a, b [?]`
+        '49: B, T', // `) -> Tensor:  # [?]` with the parameters' shapes from their line comments
+        '55: B, T', // `return x.float()  # [?]`
     ]);
 });

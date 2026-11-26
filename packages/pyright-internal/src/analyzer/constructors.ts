@@ -22,6 +22,7 @@ import { ConstraintTracker } from './constraintTracker';
 import { applyConstructorTransform, hasConstructorTransform } from './constructorTransform';
 import { applyFrozenDictEntries, isKnownEntriesClass } from './frozenDicts';
 import { applySimpleNamespaceEntries } from './simpleNamespaces';
+import { getTorchLayerSignature } from './tensorShapes';
 import { Arg, CallResult, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import {
     ClassType,
@@ -275,6 +276,26 @@ export function validateConstructorArgs(
                 returnResult.returnType,
                 modules as Type[]
             );
+        }
+    }
+
+    // A layer whose signature follows from its arguments: nn.Linear(n_embed, vocab_size) is
+    // Linear([..., E]) -> [..., V] (see getTorchLayerSignature).
+    if (
+        returnResult.returnType &&
+        !returnResult.argumentErrors &&
+        !returnResult.isTypeIncomplete &&
+        isClassInstance(returnResult.returnType) &&
+        returnResult.returnType.priv.tensorSignature === undefined &&
+        argList.every((arg) => arg.argCategory === ArgCategory.Simple)
+    ) {
+        const signature = getTorchLayerSignature(
+            type,
+            argList.map((arg) => ({ name: arg.name?.d.value, valueExpression: arg.valueExpression })),
+            { getType: (node) => evaluator.getTypeOfExpression(node).type }
+        );
+        if (signature) {
+            returnResult.returnType = ClassType.cloneForTensorSignature(returnResult.returnType, signature);
         }
     }
 

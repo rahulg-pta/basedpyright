@@ -12,3 +12,21 @@ pair_a, pair_b = logits[0], logits[1]  # each [T, V]
 pos_a, pos_b = logits, logits[0]  # [B, T, V], [T, V]
 gen_a, gen_b = (t for t in logits[:2])  # each [T, V]
 marker = logits.exp()  # [?]
+
+
+def same(x: torch.Tensor):
+    # x: [B, T]
+    # out: [B, T]
+    return x.float()
+
+
+def other(x: torch.Tensor):
+    # x: [B, T]
+    # out: [B, T, 1]
+    return x.float()
+
+
+def inline(
+    x: torch.Tensor,  # [B, T]
+) -> torch.Tensor:  # [B, T]
+    return x.float()

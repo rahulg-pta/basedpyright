@@ -130,7 +130,7 @@ import {
     TypeEvaluator,
     TypeResult,
 } from './typeEvaluatorTypes';
-import { getRedundantShapeComment } from './tensorShapes';
+import { getRedundantReturnShape, getRedundantShapeComment } from './tensorShapes';
 import {
     enumerateLiteralsForType,
     getElementTypeForContainerNarrowing,
@@ -420,6 +420,19 @@ export class Checker extends ParseTreeWalker {
     override visitFunction(node: FunctionNode): boolean {
         if (node.d.typeParams) {
             this.walk(node.d.typeParams);
+        }
+
+        // An `out:` line the function's returns give anyway (`# out: [B, T]`).
+        if ((node.d.outLine || node.d.returnShapeComment) && this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+            const redundant = getRedundantReturnShape(node, (expr) => this._evaluator.getType(expr));
+            if (redundant) {
+                this._evaluator.addDiagnosticForTextRange(
+                    this._fileInfo,
+                    DiagnosticRule.reportRedundantShapeComment,
+                    LocMessage.redundantShapeComment().format({ shape: redundant.shape }),
+                    { start: redundant.start, length: redundant.end - redundant.start }
+                );
+            }
         }
 
         if (!this._fileInfo.diagnosticRuleSet.analyzeUnannotatedFunctions && !this._fileInfo.isStubFile) {

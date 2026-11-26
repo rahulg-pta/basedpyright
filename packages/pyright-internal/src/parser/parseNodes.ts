@@ -512,6 +512,15 @@ export interface FunctionNode extends ParseNodeBase<ParseNodeType.Function> {
         // The comment lines at the top of the body, before the first statement other than a
         // docstring, without the `#`: tensor shapes written as `# x: [B, T]`, `# out: [B, T]`.
         leadingComments?: string[] | undefined;
+
+        // Where the function's `out:` line is (a top comment or a docstring line, `returns:`
+        // too): `start` is the offset of its `#` or of `out`, `shapeStart` of what follows the colon,
+        // and `text` that text, for the `# out: [?]` marker and the redundant-shape check.
+        outLine?: { start: number; shapeStart: number; text: string } | undefined;
+
+        // A shape comment after the colon that ends the signature: `) -> Tensor:  # [B, T, V]`,
+        // the return's shape (`# [?]` asks for it).
+        returnShapeComment?: ShapeComment | undefined;
     };
 }
 
@@ -568,6 +577,10 @@ export interface ParameterNode extends ParseNodeBase<ParseNodeType.Parameter> {
         annotation: ExpressionNode | undefined;
         annotationComment: ExpressionNode | undefined;
         defaultValue: ExpressionNode | undefined;
+
+        // A shape comment at the end of the parameter's line, in a signature with one
+        // parameter per line: `x: Tensor,  # [B, T]`.
+        shapeComment?: ShapeComment | undefined;
     };
 }
 
@@ -1084,16 +1097,59 @@ export interface ShapeComment {
     // docstring's `out:` line).
     commentStart?: number;
     commentEnd?: number;
+
+    // `# ([..., E]) -> [..., V]` after a callable (a module: `self.lm_head = nn.Linear(...)`):
+    // the shapes its calls take and give, matched against each call's arguments (see
+    // TensorSignature in tensorShapes.ts). `shape` is then the whole text, as printed.
+    signature?: { inputs: string[]; outputs: string[] } | undefined;
 }
 
 export namespace ShapeComment {
     const shapeTextRegEx = /^(each[ \t]+)?\[([^\]\r\n]*)\]((?:[ \t]*,[ \t]*\[[^\]\r\n]*\])*)/;
+    const shapeListPattern = '\\[[^\\]\\r\\n]*\\](?:[ \\t]*,[ \\t]*\\[[^\\]\\r\\n]*\\])*';
+    const signatureRegEx = new RegExp(
+        `^(each[ \\t]+)?\\([ \\t]*(${shapeListPattern})?[ \\t]*\\)[ \\t]*->[ \\t]*(${shapeListPattern})`
+    );
+
+    function shapesOf(text: string | undefined): string[] {
+        return text ? [...text.matchAll(/\[([^\]\r\n]*)\]/g)].map((m) => m[1].trim()) : [];
+    }
 
     // The shapes at the start of the text: `[B, T]`, `each [B, T]` or `[B, T+1], [B, T]`,
     // with the index of the first closing bracket in the text.
     export function parse(
         text: string
     ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
+        const parsed = parseRaw(text);
+        if (!parsed) {
+            return undefined;
+        }
+        // `<=B` (easy to type) is read as `≤B`, the form shapes print: at most B.
+        const normalize = (shape: string) => shape.replace(/(?:<=|≤)\s*/g, '≤');
+        return {
+            ...parsed,
+            shape: parsed.signature ? parsed.shape.replace(/(?:<=|≤)\s*/g, '≤') : normalize(parsed.shape),
+            shapes: parsed.shapes?.map(normalize),
+            signature: parsed.signature && {
+                inputs: parsed.signature.inputs.map(normalize),
+                outputs: parsed.signature.outputs.map(normalize),
+            },
+        };
+    }
+
+    function parseRaw(
+        text: string
+    ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
+        const signatureMatch = text.match(signatureRegEx);
+        if (signatureMatch) {
+            const inputs = shapesOf(signatureMatch[2]);
+            const outputs = shapesOf(signatureMatch[3]);
+            const shape = `(${inputs.map((input) => `[${input}]`).join(', ')}) -> ${outputs
+                .map((output) => `[${output}]`)
+                .join(', ')}`;
+            const length = signatureMatch[0].length;
+            return { shape, each: !!signatureMatch[1], signature: { inputs, outputs }, closeIndex: length - 1, length };
+        }
         const match = text.match(shapeTextRegEx);
         if (!match) {
             return undefined;
@@ -2424,6 +2480,10 @@ export namespace ContinueNode {
 export interface ReturnNode extends ParseNodeBase<ParseNodeType.Return> {
     d: {
         expr?: ExpressionNode | undefined;
+
+        // A shape comment at the end of the line: `return self.proj(out)  # [B, T, E]` gives the
+        // returned tensors that shape, as for an assignment; `# [?]` asks for it.
+        shapeComment?: ShapeComment | undefined;
     };
 }
 
