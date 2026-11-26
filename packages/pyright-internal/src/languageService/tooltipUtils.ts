@@ -46,6 +46,7 @@ import {
     isModule,
     isOverloaded,
 } from '../analyzer/types';
+import { getTypeBeforeComment } from '../analyzer/tensorShapes';
 import { SignatureDisplayType } from '../common/configOptions';
 import {
     ArgCategory,
@@ -1108,7 +1109,7 @@ function getModuleCallFunction(
         fn = withParamShapes(fn, inputs);
     }
     if (callNode) {
-        const resultType = evaluator.getType(callNode);
+        const resultType = getTypeBeforeComment(callNode, (expr) => evaluator.getType(expr));
         if (resultType && isClassInstance(resultType) && resultType.priv.tensorShape !== undefined) {
             fn = withReturnType(fn, resultType);
         }
@@ -1135,7 +1136,7 @@ function withReturnType(type: FunctionType, returnType: Type): FunctionType {
 
 export function withCallResultShape(evaluator: TypeEvaluator, type: FunctionType, node: NameNode): FunctionType {
     const callNode = ParseTreeUtils.getCallForName(node);
-    const resultType = callNode ? evaluator.getType(callNode) : undefined;
+    const resultType = callNode ? getTypeBeforeComment(callNode, (expr) => evaluator.getType(expr)) : undefined;
     if (!resultType || !isClassInstance(resultType) || resultType.priv.tensorShape === undefined) {
         return type;
     }

@@ -16,6 +16,9 @@
 //// e = torch.[|/*marker3*/exp|](logp)
 //// s = top.[|/*marker4*/sum|]()
 //// n = torch.[|/*marker5*/randn|](3)
+//// d = dict(
+////     e=torch.[|/*marker6*/exp|](logp),  # [Q, B, T, V]
+//// )
 
 // A torch function or method in a call shows the shape that call returns.
 helper.verifyHover('markdown', {
@@ -24,4 +27,6 @@ helper.verifyHover('markdown', {
     marker3: '```python\n(function) def exp(input: Tensor) -> Tensor[C, B, T, V]\n```',
     marker4: '```python\n(method) def sum(dim: int | None = None) -> Tensor long[]\n```',
     marker5: '```python\n(function) def randn(*size: int) -> Tensor[3]\n```', // from the sizes
+    // An argument's comment shapes the argument, not what the call shows it works out.
+    marker6: '```python\n(function) def exp(input: Tensor) -> Tensor[C, B, T, V]\n```',
 });

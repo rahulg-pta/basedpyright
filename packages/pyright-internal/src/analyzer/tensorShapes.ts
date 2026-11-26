@@ -3718,6 +3718,18 @@ export function recordUnshapedArgType(node: ArgumentNode, type: Type) {
     unshapedArgTypes.set(node, type);
 }
 
+// What an expression works out to before a comment on it: an argument's value with a trailing
+// comment (`stack=torch.stack(parts),  # [C, B, T, E]`) has the comment's shape as its type, but a
+// hover on the call asks what the call itself gives (Tensor[_, B, T, E]).
+export function getTypeBeforeComment(node: ExpressionNode, getType: (node: ExpressionNode) => Type | undefined) {
+    const type = getType(node);
+    const parent = node.parent;
+    if (parent?.nodeType === ParseNodeType.Argument && parent.d.valueExpr === node && parent.d.shapeComment) {
+        return unshapedArgTypes.get(parent) ?? type;
+    }
+    return type;
+}
+
 // An argument's trailing shape comment the fork works out anyway.
 export function getRedundantArgShapeComment(
     node: ArgumentNode,

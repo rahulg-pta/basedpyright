@@ -25,6 +25,7 @@ import { SourceMapper } from '../analyzer/sourceMapper';
 import { SynthesizedTypeInfo } from '../analyzer/symbol';
 import { isBuiltInModule } from '../analyzer/typeDocStringUtils';
 import { PrintTypeOptions, TypeEvaluator, TypeResult } from '../analyzer/typeEvaluatorTypes';
+import { getTypeBeforeComment } from '../analyzer/tensorShapes';
 import { forEachDeclaration, getTypeOfOperatorNode } from '../analyzer/typeResultUtils';
 import { convertToInstance, doForEachSubtype, isMaybeDescriptorInstance } from '../analyzer/typeUtils';
 import {
@@ -915,7 +916,7 @@ export class HoverProvider {
             return;
         }
         const print = (expr: ExpressionNode) => {
-            const type = this._evaluator.getType(expr);
+            const type = getTypeBeforeComment(expr, (node) => this._evaluator.getType(node));
             return type ? this._evaluator.printType(type) : 'Unknown';
         };
         const text = (start: number, end: number) => this._parseResults!.text.slice(start, end).replace(/\s+/g, ' ').trim();
