@@ -70,6 +70,10 @@
 //// def stack(n: int):
 ////     [|/*marker8*/heads|] = nn.ModuleList([Attn() for _ in range(n)])
 ////     return heads
+//// def masked(n: int):
+////     [|/*marker9*/one|] = AttnD()
+////     [|/*marker10*/many|] = nn.ModuleList([AttnD() for _ in range(n)])
+////     return one, many
 
 // A module shows its class with what calling it does (its forward, not torch's Module.__call__,
 // which is Callable[..., Any]): `layer: Linear(input: ...) -> ...`.
@@ -89,4 +93,9 @@ helper.verifyHover('markdown', {
         '```python\n(variable) other: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n    | AttnD(x: Tensor[B, T, E], mask: bool = False) -> Tensor[B, T, E]\n```',
     // A ModuleList shows its count and its module's call.
     marker8: '```python\n(variable) heads: ModuleList[n * Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]]\n```',
+    // Several parameters: one per line, as a function's hover lays them out.
+    marker9:
+        '```python\n(variable) one: AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]\n```',
+    marker10:
+        '```python\n(variable) many: ModuleList[n * AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]]\n```',
 });

@@ -1017,7 +1017,8 @@ export function getModuleHoverText(
             return undefined;
         }
         const length = type.priv.torchModuleListLength;
-        const inner = text.includes('\n') ? `(\n    ${text.replace(/\n/g, '\n    ')}\n)` : text;
+        // A union of modules (one per line) needs parens; one module's signature over lines doesn't.
+        const inner = text.includes('\n    | ') ? `(\n    ${text.replace(/\n/g, '\n    ')}\n)` : text;
         return `${type.shared.name}[${length !== undefined ? `${length} * ` : ''}${inner}]`;
     }
     const modules = type.priv.torchSequentialModules;
@@ -1031,7 +1032,16 @@ export function getModuleHoverText(
         return `${type.shared.name}[\n${lines.join('\n')}\n]`;
     }
     const fn = getModuleCallFunction(evaluator, type, node, callNode);
-    return fn ? `${type.priv.aliasName ?? type.shared.name}${evaluator.printType(fn)}` : undefined;
+    return fn ? `${type.priv.aliasName ?? type.shared.name}${moduleSignatureText(evaluator, fn)}` : undefined;
+}
+
+// A module call's signature, laid out as a function's hover is: one parameter per line when
+// there are several.
+function moduleSignatureText(evaluator: TypeEvaluator, fn: FunctionType): string {
+    const [params, returnText] = evaluator.printFunctionParts(fn);
+    const indent = '\n' + ' '.repeat(functionParamIndentOffset);
+    const paramText = params.length > 1 ? `(${indent}${params.join(',' + indent)}\n)` : `(${params.join(', ')})`;
+    return `${paramText} -> ${returnText}`;
 }
 
 // A union of modules (a factory picking one): when their calls agree, one line,

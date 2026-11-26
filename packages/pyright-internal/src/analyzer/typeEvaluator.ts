@@ -22883,11 +22883,18 @@ export function createTypeEvaluator(
         if (node.parent?.nodeType === ParseNodeType.Assignment) {
             evaluateTypesForAssignmentStatement(node.parent);
         } else {
-            const annotationType = getTypeOfAnnotation(node.d.annotation, {
+            let annotationType = getTypeOfAnnotation(node.d.annotation, {
                 varTypeAnnotation: true,
                 allowFinal: isFinalAllowedForAssignmentTarget(node.d.valueExpr),
                 allowClassVar: isClassVarAllowedForAssignmentTarget(node.d.valueExpr),
             });
+
+            // The name where it's declared shows the comment's shape, as its reads do
+            // (`logits: Tensor  # [B, T, V]`, `attn: list[Tensor]  # [[B, T, E]]`).
+            const shapeComment = node.d.shapeComment;
+            if (shapeComment && !isShapeMarker(shapeComment)) {
+                annotationType = applyShapeComment(annotationType, shapeComment, undefined, shapeOptions(node));
+            }
 
             writeTypeCache(node.d.valueExpr, { type: annotationType }, EvalFlags.None);
         }
