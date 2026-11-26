@@ -79,10 +79,10 @@ reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text=
 def made(batch_size: int, block_size: int, n: int):
     reveal_type(torch.zeros(batch_size, n), expected_text="Tensor[B, n]")
     reveal_type(torch.ones(4, block_size), expected_text="Tensor[4, T]")
-    reveal_type(torch.randint(10, (batch_size,)), expected_text="Tensor[B]")
-    reveal_type(torch.arange(block_size), expected_text="Tensor[T]")
-    reveal_type(torch.arange(1, block_size + 1), expected_text="Tensor[T]")
-    reveal_type(torch.arange(0, n, 2), expected_text="Tensor")  # a step: no shape
+    reveal_type(torch.randint(10, (batch_size,)), expected_text="Tensor long[B]")
+    reveal_type(torch.arange(block_size), expected_text="Tensor long[T]")
+    reveal_type(torch.arange(1, block_size + 1), expected_text="Tensor long[T]")
+    reveal_type(torch.arange(0, n, 2), expected_text="Tensor long")  # a step: no shape (ints: long)
     reveal_type(torch.full((batch_size, n), 0.5), expected_text="Tensor[B, n]")
     reveal_type(torch.eye(n), expected_text="Tensor[n, n]")
 

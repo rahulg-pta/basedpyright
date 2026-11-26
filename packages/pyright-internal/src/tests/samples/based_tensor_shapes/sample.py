@@ -16,7 +16,7 @@ reveal_type(logp, expected_text="Tensor[C, B, T, V]")
 final = logp[-1]
 reveal_type(final, expected_text="Tensor[B, T, V]")
 top = final.argmax(-1, keepdim=True)
-reveal_type(top, expected_text="Tensor[B, T, 1]")
+reveal_type(top, expected_text="Tensor long[B, T, 1]")
 reveal_type(logp.mean((1, 2, 3)), expected_text="Tensor[C]")
 reveal_type(logp.sum(), expected_text="Tensor[]")
 reveal_type(-logp, expected_text="Tensor[C, B, T, V]")
@@ -25,12 +25,12 @@ reveal_type(1 - logp, expected_text="Tensor[C, B, T, V]")
 
 # Broadcasting.
 hits = logp.argmax(-1, keepdim=True) == top
-reveal_type(hits, expected_text="Tensor[C, B, T, 1]")
+reveal_type(hits, expected_text="Tensor bool[C, B, T, 1]")
 reveal_type(final - logp, expected_text="Tensor[C, B, T, V]")
 reveal_type((final.exp() * (final - logp)).sum(-1), expected_text="Tensor[C, B, T]")
 
 # expand, gather, squeeze, None, expand_as, kl_div(reduction="none").
-reveal_type(top.expand(C, -1, -1, -1), expected_text="Tensor[C, B, T, 1]")
+reveal_type(top.expand(C, -1, -1, -1), expected_text="Tensor long[C, B, T, 1]")
 reveal_type(logp.gather(-1, top.expand(C, -1, -1, -1)).squeeze(-1), expected_text="Tensor[C, B, T]")
 reveal_type(rows[..., None], expected_text="Tensor[B, T+1, 1]")
 reveal_type(F.kl_div(logp, final.expand_as(logp), reduction="none"), expected_text="Tensor[C, B, T, V]")
@@ -42,7 +42,7 @@ reveal_type(x, expected_text="Tensor[B, T]")
 reveal_type(y, expected_text="Tensor[B, T]")
 p_top = logp[:, :, :, 0]
 up = p_top[1:] > p_top[:-1]
-reveal_type(up, expected_text="Tensor[C-1, B, T]")
+reveal_type(up, expected_text="Tensor bool[C-1, B, T]")
 rise_mean = up.float().mean((1, 2))
 rise = torch.cat([rise_mean.new_tensor([float("nan")]), rise_mean])
 reveal_type(rise, expected_text="Tensor[C]")
@@ -225,8 +225,8 @@ reveal_type(flat.view(B, T), expected_text="Tensor[B, T]")
 
 # multinomial: [..., V] -> [..., num_samples].
 probs = F.softmax(vl, -1)
-reveal_type(torch.multinomial(probs[:, -1], num_samples=1), expected_text="Tensor[B, 1]")
-reveal_type(probs[:, -1].multinomial(1), expected_text="Tensor[B, 1]")
+reveal_type(torch.multinomial(probs[:, -1], num_samples=1), expected_text="Tensor long[B, 1]")
+reveal_type(probs[:, -1].multinomial(1), expected_text="Tensor long[B, 1]")
 
 # Slices with names are at most their length: x[:n] is shorter when x has fewer rows.
 def first_rows(n_rows: int) -> None:

@@ -898,6 +898,12 @@ export interface ClassDetailsPriv {
     // assignability ignores it and operations on the tensor give a plain Tensor.
     tensorShape?: string | undefined;
 
+    // A torch.Tensor instance's dtype when it isn't a float (none: a float tensor, or not known):
+    // 'bool' for a mask (`x > 0`, `dtype=torch.bool`), 'long' for indices (`torch.randint`,
+    // `argmax`), from the operations that made it or a comment (`# long[B, T]`). Prints before
+    // the shape, Tensor bool[T, T]; part of the type's identity, like the shape.
+    tensorDtype?: string | undefined;
+
     // A callable instance's (an nn.Module's) tensor signature, from a signature comment
     // (`self.lm_head = nn.Linear(E, V)  # ([..., E]) -> [..., V]`): the text as printed.
     // A call matches its arguments' shapes against the inputs and gives the outputs. Prints
@@ -1192,6 +1198,16 @@ export namespace ClassType {
         return newClassType;
     }
 
+    // The tensor with this dtype (undefined: a float tensor, or one whose dtype isn't known).
+    export function cloneForTensorDtype(classType: ClassType, dtype: string | undefined): ClassType {
+        if (classType.priv.tensorDtype === dtype) {
+            return classType;
+        }
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorDtype = dtype;
+        return newClassType;
+    }
+
     export function cloneForTensorSignature(classType: ClassType, signature: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorSignature = signature;
@@ -1212,7 +1228,7 @@ export namespace ClassType {
         recursionCount = 0
     ): boolean {
         // A tensor's shape counts as well.
-        if (type1.priv.tensorShape !== type2.priv.tensorShape) {
+        if (type1.priv.tensorShape !== type2.priv.tensorShape || type1.priv.tensorDtype !== type2.priv.tensorDtype) {
             return false;
         }
         // A module's signature counts only when both have one: every nn.Linear gets one from its
@@ -4408,11 +4424,17 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
 
             // Two tensors with different shapes (after branches, or a loop that slices x
             // again each time) are one tensor whose shape isn't known: a plain one.
+            // The same for dtypes: what both agree on stays.
             if (
-                (type.priv.tensorShape !== undefined || typeToAdd.priv.tensorShape !== undefined) &&
+                (type.priv.tensorShape !== undefined ||
+                    typeToAdd.priv.tensorShape !== undefined ||
+                    type.priv.tensorDtype !== undefined ||
+                    typeToAdd.priv.tensorDtype !== undefined) &&
                 isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
             ) {
-                unionType.priv.subtypes[i] = ClassType.cloneForTensorShape(type, undefined);
+                const shape = type.priv.tensorShape === typeToAdd.priv.tensorShape ? type.priv.tensorShape : undefined;
+                const dtype = type.priv.tensorDtype === typeToAdd.priv.tensorDtype ? type.priv.tensorDtype : undefined;
+                unionType.priv.subtypes[i] = ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(type, shape), dtype);
                 return;
             }
 

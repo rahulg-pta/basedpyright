@@ -1166,8 +1166,10 @@ function printObjectTypeForClassInternal(
     }
 
     // A tensor with a shape comment prints it: Tensor[B T V].
-    if (type.priv.tensorShape !== undefined) {
-        return `${objName}[${type.priv.tensorShape}]`;
+    // A non-float dtype before it: Tensor bool[T, T], or Tensor bool with no shape.
+    if (type.priv.tensorShape !== undefined || type.priv.tensorDtype !== undefined) {
+        const dtype = type.priv.tensorDtype !== undefined ? ` ${type.priv.tensorDtype}` : '';
+        return `${objName}${dtype}${type.priv.tensorShape !== undefined ? `[${type.priv.tensorShape}]` : ''}`;
     }
 
     // A module with a signature comment prints it: Linear([..., E]) -> [..., V].

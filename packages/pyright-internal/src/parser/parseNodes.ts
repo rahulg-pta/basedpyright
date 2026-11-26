@@ -1090,6 +1090,13 @@ export interface ShapeComment {
     // is the first). Set only when there are two or more.
     shapes?: string[] | undefined;
 
+    // A dtype written before the bracket: `# bool[T, T]`, `idx: long[B, T]` (normalized:
+    // int64 is long, float32 is float). `float` says it's a float tensor; none says nothing.
+    dtype?: string | undefined;
+
+    // With `shapes`, the dtype of each (`# [B, T], long[B]`).
+    dtypes?: (string | undefined)[] | undefined;
+
     // The offset of the (first) closing bracket.
     closeBracketOffset: number;
 
@@ -1105,18 +1112,51 @@ export interface ShapeComment {
 }
 
 export namespace ShapeComment {
-    const shapeTextRegEx = /^(each[ \t]+)?\[([^\]\r\n]*)\]((?:[ \t]*,[ \t]*\[[^\]\r\n]*\])*)/;
-    const shapeListPattern = '\\[[^\\]\\r\\n]*\\](?:[ \\t]*,[ \\t]*\\[[^\\]\\r\\n]*\\])*';
+    // The dtypes a shape comment can name before its bracket: `bool[T, T]`, `long[B, T]`.
+    const dtypePattern =
+        '(?:bool|long|int|short|uint8|int8|int16|int32|int64|half|bfloat16|float16|float32|float64|float|double|cfloat|complex64|complex128)';
+    const itemPattern = `${dtypePattern}?\\[[^\\]\\r\\n]*\\]`;
+    const shapeTextRegEx = new RegExp(
+        `^(each[ \\t]+)?(${dtypePattern})?\\[([^\\]\\r\\n]*)\\]((?:[ \\t]*,[ \\t]*${itemPattern})*)`
+    );
+    const shapeListPattern = `${itemPattern}(?:[ \\t]*,[ \\t]*${itemPattern})*`;
     const signatureRegEx = new RegExp(
         `^(each[ \\t]+)?\\([ \\t]*(${shapeListPattern})?[ \\t]*\\)[ \\t]*->[ \\t]*(${shapeListPattern})`
     );
+    const itemRegEx = new RegExp(`(${dtypePattern})?\\[([^\\]\\r\\n]*)\\]`, 'g');
+
+    const dtypeAliases: Record<string, string> = {
+        int64: 'long',
+        int32: 'int',
+        int16: 'short',
+        float16: 'half',
+        float32: 'float',
+        float64: 'double',
+        complex64: 'cfloat',
+        complex128: 'cdouble',
+    };
+
+    export function normalizeDtype(dtype: string | undefined): string | undefined {
+        return dtype === undefined ? undefined : dtypeAliases[dtype] ?? dtype;
+    }
+
+    function itemsOf(text: string | undefined): { shape: string; dtype: string | undefined }[] {
+        return text
+            ? [...text.matchAll(itemRegEx)].map((m) => ({ shape: m[2].trim(), dtype: normalizeDtype(m[1]) }))
+            : [];
+    }
 
     function shapesOf(text: string | undefined): string[] {
-        return text ? [...text.matchAll(/\[([^\]\r\n]*)\]/g)].map((m) => m[1].trim()) : [];
+        return itemsOf(text).map((item) => item.shape);
+    }
+
+    // Where a shape starts in the text: its `each `, dtype or `[` (-1: nowhere).
+    export function search(text: string): number {
+        return text.search(new RegExp(`(each[ \\t]+)?${dtypePattern}?\\[`));
     }
 
     // The shapes at the start of the text: `[B, T]`, `each [B, T]` or `[B, T+1], [B, T]`,
-    // with the index of the first closing bracket in the text.
+    // each maybe with a dtype (`bool[T, T]`), with the index of the first closing bracket.
     export function parse(
         text: string
     ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
@@ -1140,6 +1180,7 @@ export namespace ShapeComment {
     function parseRaw(
         text: string
     ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
+        // A signature's dtypes are read past: its calls match shapes only.
         const signatureMatch = text.match(signatureRegEx);
         if (signatureMatch) {
             const inputs = shapesOf(signatureMatch[2]);
@@ -1154,15 +1195,26 @@ export namespace ShapeComment {
         if (!match) {
             return undefined;
         }
-        const shape = match[2].trim();
+        const shape = match[3].trim();
         const each = !!match[1];
-        const closeIndex = (match[1]?.length ?? 0) + 1 + match[2].length;
+        const dtype = normalizeDtype(match[2]);
+        const closeIndex = (match[1]?.length ?? 0) + (match[2]?.length ?? 0) + 1 + match[3].length;
         const length = match[0].length;
-        if (!match[3] || each) {
-            return { shape, each, closeIndex, length };
+        const withDtype = dtype !== undefined ? { dtype } : {};
+        if (!match[4] || each) {
+            return { shape, each, ...withDtype, closeIndex, length };
         }
-        const rest = [...match[3].matchAll(/\[([^\]\r\n]*)\]/g)].map((m) => m[1].trim());
-        return { shape, each, shapes: [shape, ...rest], closeIndex, length };
+        const rest = itemsOf(match[4]);
+        const dtypes = [dtype, ...rest.map((item) => item.dtype)];
+        return {
+            shape,
+            each,
+            ...withDtype,
+            shapes: [shape, ...rest.map((item) => item.shape)],
+            ...(dtypes.some((d) => d !== undefined) ? { dtypes } : {}),
+            closeIndex,
+            length,
+        };
     }
 }
 

@@ -30,3 +30,11 @@ def inline(
     x: torch.Tensor,  # [B, T]
 ) -> torch.Tensor:  # [B, T]
     return x.float()
+
+
+def dtypes(logits: torch.Tensor):
+    # logits: [B, T, V]
+    top = logits.argmax(-1)  # long[B, T]
+    hit = logits == 0  # [B, T, V]
+    same = logits.argmax(-1)  # float[B, T]
+    other = logits.argmax(-1)  # bool[B, T]

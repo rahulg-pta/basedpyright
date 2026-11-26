@@ -53,3 +53,13 @@ def inline(
 def returned(x: torch.Tensor):
     # x: [B, T]
     return x.float()  # [?]
+
+
+# A dtype shows before the bracket: `# [?]` reads `# bool[B, T]`.
+def masks(x: torch.Tensor, idx: torch.Tensor):
+    # x: [B, T]
+    # idx: long[B, T]
+    m = x == 0  # [?]
+    a, b = x == 0, idx  # [?]
+    c, d = x == 0, x == 1  # [?]
+    return idx  # [?]

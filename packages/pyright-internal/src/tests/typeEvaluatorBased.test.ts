@@ -414,6 +414,14 @@ test('tensor shapes through layers, from sizes and through einops', () => {
     validateResults(analysisResults, 0);
 });
 
+test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool[T, T])', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/dtypes.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
@@ -440,6 +448,8 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         '13:40-53 Shape comment "each [T, V]" can be removed: the shape is worked out without it', // a generator's elements
         '19:4-17 Shape comment "[B, T]" can be removed: the shape is worked out without it', // an `out:` line
         '31:20-28 Shape comment "[B, T]" can be removed: the shape is worked out without it', // after the signature's colon
+        '37:29-41 Shape comment "long[B, T]" can be removed: the shape is worked out without it', // the same dtype
+        '38:23-34 Shape comment "[B, T, V]" can be removed: the shape is worked out without it', // no dtype written: the shape's enough
     ]);
 });
 

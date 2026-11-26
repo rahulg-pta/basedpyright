@@ -19,9 +19,9 @@
 
 // A torch function or method in a call shows the shape that call returns.
 helper.verifyHover('markdown', {
-    marker1: '```python\n(method) def argmax(dim: int | None = None, keepdim: bool = False) -> Tensor[C, B, T, 1]\n```',
+    marker1: '```python\n(method) def argmax(dim: int | None = None, keepdim: bool = False) -> Tensor long[C, B, T, 1]\n```',
     marker2: '```python\n(method) def gather(dim: int, index: Tensor) -> Tensor[C, B, T, 1]\n```',
     marker3: '```python\n(function) def exp(input: Tensor) -> Tensor[C, B, T, V]\n```',
-    marker4: '```python\n(method) def sum(dim: int | None = None) -> Tensor[]\n```',
+    marker4: '```python\n(method) def sum(dim: int | None = None) -> Tensor long[]\n```',
     marker5: '```python\n(function) def randn(*size: int) -> Tensor[3]\n```', // from the sizes
 });

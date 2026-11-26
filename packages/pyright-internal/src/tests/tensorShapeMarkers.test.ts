@@ -35,7 +35,7 @@ test('a # [?] marker gets the shape worked out for the line', () => {
 
     assert.deepStrictEqual(markers, [
         '6: C, B, T, V',
-        '9: B, T, 1', // after the closing ) of a statement over several lines
+        '9: longB, T, 1', // after the closing ) of a statement over several lines (argmax: long)
         '10: each B, T', // one shape for both names: `each [B, T]`
         '11: C, B, T, V], [B, T+1', // one per name
         '12: ?', // not worked out
@@ -46,5 +46,9 @@ test('a # [?] marker gets the shape worked out for the line', () => {
         '40: each B, T', // names first: `out: a, b [?]`
         '49: B, T', // `) -> Tensor:  # [?]` with the parameters' shapes from their line comments
         '55: B, T', // `return x.float()  # [?]`
+        '62: boolB, T', // a dtype goes before the `[`: `bool[B, T]`
+        '63: boolB, T], long[B, T', // one per name, each with its dtype
+        '64: each boolB, T', // `each bool[B, T]`
+        '65: longB, T', // `return idx  # long[B, T]`
     ]);
 });
