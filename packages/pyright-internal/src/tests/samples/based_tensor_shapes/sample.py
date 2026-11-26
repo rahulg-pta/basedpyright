@@ -64,7 +64,7 @@ w = q.sum(-1)  # [rows cols]
 reveal_type(w, expected_text="Tensor[rows cols]")
 
 # What isn't worked out gives a plain Tensor.
-reveal_type(q[q > 0], expected_text="Tensor")
+reveal_type(q[q > 0], expected_text="Tensor[_]")  # a mask keeps `_` positions
 reveal_type(final - p_top, expected_text="Tensor")
 reveal_type(q.chunk(2, -1), expected_text="tuple[Tensor, ...]")
 
@@ -215,7 +215,7 @@ def grow(idx: Tensor, steps: int) -> Tensor:
 vl = torch.randn(B, T, V)  # [B, T, V]
 reveal_type(vl.reshape(B * T, -1), expected_text="Tensor[B*T, V]")
 reveal_type(vl.view(B, -1), expected_text="Tensor[B, T*V]")
-reveal_type(vl.view(-1, 7), expected_text="Tensor")
+reveal_type(vl.view(-1, 7), expected_text="Tensor[_, 7]")  # a -1 not worked out is `_`
 
 # With every size given, the source's shape isn't needed; a 0/1-dim source prints commas.
 unknown = torch.zeros(B * T)

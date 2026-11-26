@@ -76,3 +76,27 @@ def norms(cache: Cache):
     reveal_type(x[:, 0, -1].norm(dim=-1), expected_text="Tensor[C]")
     reveal_type(x.norm(2, -1, True), expected_text="Tensor[C, B, T, 1]")
     reveal_type(torch.norm(x, dim=0), expected_text="Tensor[B, T, E]")
+
+
+# `_`: a size not known. Joining a list of unknown length, a mask, nonzero, a -1 not worked out.
+# Anything worked out from `_` is `_`, a reduction over it removes it, and two `_` are never the
+# same size; against a known size it broadcasts to that size.
+def unknown(cache: Cache, starts: list[int]):
+    parts = [cache.embed]
+    parts += [cache.embed]
+    s = torch.stack(parts)
+    reveal_type(s, expected_text="Tensor[_, B, T, E]")
+    reveal_type(torch.cat(parts), expected_text="Tensor[_, T, E]")
+    reveal_type(torch.cat(parts, dim=-1), expected_text="Tensor[B, T, _]")
+    reveal_type(torch.stack((cache.embed, cache.embed)), expected_text="Tensor[2, B, T, E]")  # a tuple counts
+    reveal_type(s.sum(0) - cache.embed, expected_text="Tensor[B, T, E]")
+    reveal_type(s.reshape(-1, 4), expected_text="Tensor[_, 4]")
+    reveal_type(s.flatten(0, 1), expected_text="Tensor[_, T, E]")
+    reveal_type(torch.stack([cache.embed[0] for _ in starts]), expected_text="Tensor[_, T, E]")
+    mask = cache.embed.sum(-1) > 0
+    reveal_type(mask, expected_text="Tensor bool[B, T]")
+    reveal_type(cache.embed[mask], expected_text="Tensor[_, E]")
+    reveal_type(mask.nonzero(), expected_text="Tensor long[_, 2]")
+    reveal_type(cache.embed.masked_select(mask[..., None]), expected_text="Tensor[_]")
+    written = torch.stack(parts)  # [C, B, T, E]
+    reveal_type(written, expected_text="Tensor[C, B, T, E]")

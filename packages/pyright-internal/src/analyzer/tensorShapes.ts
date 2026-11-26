@@ -504,7 +504,19 @@ function formatDimSum(sum: DimSum): string {
     return text;
 }
 
+// `_`: a size not known (how many items a list has, how many positions a mask keeps). Anything
+// worked out from it is `_` too, and two `_` are never the same size.
+const unknownDim = '_';
+
+function hasUnknownDim(dim: string): boolean {
+    const atoms: string[] = dim.match(/[A-Za-z_][A-Za-z0-9_.]*/g) ?? [];
+    return atoms.includes(unknownDim);
+}
+
 function addDims(dims: string[]): string {
+    if (dims.some(hasUnknownDim)) {
+        return unknownDim;
+    }
     const total: DimSum = { atoms: new Map(), constant: 0 };
     for (const dim of dims) {
         const sum = parseDimSum(dim);
@@ -515,6 +527,9 @@ function addDims(dims: string[]): string {
 }
 
 function subtractDim(dim: string, amount: string): string {
+    if (hasUnknownDim(dim) || hasUnknownDim(amount)) {
+        return unknownDim;
+    }
     const sum = parseDimSum(amount);
     const negated: DimSum = { atoms: new Map(), constant: -sum.constant };
     sum.atoms.forEach((count, atom) => negated.atoms.set(atom, -count));
@@ -523,7 +538,7 @@ function subtractDim(dim: string, amount: string): string {
 
 // A dim of at most this size: ≤B, ≤(T+1). At most an at-most size is the same.
 function atMost(dim: string): string {
-    if (dim.startsWith('≤')) {
+    if (dim.startsWith('≤') || hasUnknownDim(dim)) {
         return dim;
     }
     return /^[A-Za-z0-9_.*]+$/.test(dim) ? `≤${dim}` : `≤(${dim})`;
@@ -546,10 +561,16 @@ function canonicalDim(dim: string): string {
 }
 
 function sameDim(dim1: string, dim2: string): boolean {
+    if (hasUnknownDim(dim1) || hasUnknownDim(dim2)) {
+        return false;
+    }
     return dim1 === dim2 || canonicalDim(dim1) === canonicalDim(dim2);
 }
 
 function productDim(dims: string[]): string {
+    if (dims.some(hasUnknownDim)) {
+        return unknownDim;
+    }
     if (dims.length === 0) {
         return '1';
     }
@@ -616,6 +637,11 @@ function broadcastShapes(shapes: Shape[]): Shape | undefined {
             if (dim === undefined || dim === '1') {
                 dim = other;
             } else if (other !== '1' && !sameDim(dim, other)) {
+                // `_` against a size: `_` must be 1 or that size, so the result is that size.
+                if (hasUnknownDim(dim) || hasUnknownDim(other)) {
+                    dim = hasUnknownDim(dim) ? other : dim;
+                    continue;
+                }
                 // At most B against B: at most B.
                 const bound = atMostBound(dim) ?? atMostBound(other);
                 const exact = atMostBound(dim) !== undefined ? other : dim;
@@ -845,6 +871,15 @@ class ShapeInference {
         return isClassInstance(type) && ClassType.isShapedArray(type);
     }
 
+    // A bool tensor or numpy array: a mask.
+    isBoolArray(node: ExpressionNode): boolean {
+        const type = this.context.getType(node);
+        if (!isClassInstance(type) || !ClassType.isShapedArray(type)) {
+            return false;
+        }
+        return ClassType.isNumpyArray(type) ? ClassType.numpyDtypeName(type) === 'bool' : type.priv.tensorDtype === 'bool';
+    }
+
     isNumpyArray(node: ExpressionNode): boolean {
         const type = this.context.getType(node);
         return isClassInstance(type) && ClassType.isNumpyArray(type);
@@ -987,6 +1022,23 @@ class ShapeInference {
         }
 
         switch (name) {
+            // Data-dependent sizes: how many entries are kept isn't known.
+            case 'masked_select':
+                return { dims: [unknownDim], sep: shape.sep };
+            case 'nonzero':
+            case 'argwhere': {
+                if (name === 'nonzero' && this.boolOf(args.keywords.get('as_tuple'), false) !== false) {
+                    return undefined;
+                }
+                return { dims: [unknownDim, String(rank)], sep: shape.sep ?? ', ' };
+            }
+            case 'unique': {
+                if (getArg(args, 3, 'dim') !== undefined || args.keywords.has('return_inverse') || args.keywords.has('return_counts')) {
+                    return undefined;
+                }
+                return { dims: [unknownDim], sep: shape.sep };
+            }
+
             // x.norm(p, dim, keepdim), torch.linalg.vector_norm(x, ord, dim, keepdim): a reduction
             // whose dim comes second.
             case 'norm':
@@ -1068,10 +1120,9 @@ class ShapeInference {
                 if (inferred === 1) {
                     // One -1: what the other sizes leave of the source's dims
                     // ([B, T, V].reshape(B * T, -1) is [B*T, V]).
-                    const rest = remainingDim(shape.dims, texts.filter((text): text is string => !!text));
-                    if (rest === undefined) {
-                        return undefined;
-                    }
+                    // A -1 that can't be worked out is `_` (x.view(-1, 2) of [B, T, E] is [_, 2]).
+                    const rest =
+                        remainingDim(shape.dims, texts.filter((text): text is string => !!text)) ?? unknownDim;
                     return { dims: texts.map((text) => text ?? rest), sep: shape.sep };
                 }
                 return { dims: texts as string[], sep: shape.sep };
@@ -1184,8 +1235,11 @@ class ShapeInference {
     // torch.cat / torch.stack of a list or tuple display of tensors.
     joinShapes(name: string, args: Args): Shape | undefined {
         const seq = getArg(args, 0, 'tensors');
-        if (!seq || (seq.nodeType !== ParseNodeType.List && seq.nodeType !== ParseNodeType.Tuple)) {
+        if (!seq) {
             return undefined;
+        }
+        if (seq.nodeType !== ParseNodeType.List && seq.nodeType !== ParseNodeType.Tuple) {
+            return this.joinValue(name, seq, args);
         }
         // torch.stack([f(i) for i in ix]): one element shape, as many as ix has.
         const comprehension = seq.d.items.length === 1 ? seq.d.items[0] : undefined;
@@ -1229,6 +1283,49 @@ class ShapeInference {
         return { dims, sep: first.sep };
     }
 
+    // torch.stack(parts) of a list of [B, T, E]: [_, B, T, E], as many as the list holds;
+    // torch.cat(parts) is [_, T, E] (an unknown number of B). A tuple of known length counts.
+    joinValue(name: string, seq: ExpressionNode, args: Args): Shape | undefined {
+        const type = this.context.getType(seq);
+        if (!isClassInstance(type)) {
+            return undefined;
+        }
+        let shapes: (Shape | undefined)[];
+        let count: string | undefined;
+        if (isTupleClass(type) && type.priv.tupleTypeArgs && !type.priv.tupleTypeArgs.some((arg) => arg.isUnbounded)) {
+            shapes = type.priv.tupleTypeArgs.map((arg) => this.shapeOfType(arg.type));
+            count = String(shapes.length);
+        } else {
+            const element = isTupleClass(type) ? type.priv.tupleTypeArgs?.[0]?.type : type.priv.typeArgs?.[0];
+            shapes = element ? [this.shapeOfType(element)] : [];
+        }
+        if (shapes.length === 0 || shapes.some((shape) => !shape)) {
+            return undefined;
+        }
+        const first = shapes[0]!;
+        if (shapes.some((shape) => !sameShape(shape!, first))) {
+            return undefined;
+        }
+        const axisArg = getArg(args, 1, 'dim', 'axis');
+        const axisValue = this.intOf(axisArg) ?? (axisArg ? NaN : 0);
+        if (name === 'stack') {
+            const axis = normalizeAxis(axisValue, first.dims.length + 1);
+            if (axis === undefined) {
+                return undefined;
+            }
+            const dims = [...first.dims];
+            dims.splice(axis, 0, count ?? unknownDim);
+            return { dims, sep: first.sep };
+        }
+        const axis = normalizeAxis(axisValue, first.dims.length);
+        if (axis === undefined) {
+            return undefined;
+        }
+        const dims = [...first.dims];
+        dims[axis] = count !== undefined ? addDims(shapes.map((shape) => shape!.dims[axis])) : unknownDim;
+        return { dims, sep: first.sep };
+    }
+
     // torch.cat([h(x) for h in heads], dim=-1): the elements' dim along the axis, times how many
     // there are (nh heads of [B, T, hs] give [B, T, nh*hs], which the legend may name: E).
     catComprehension(comprehension: ComprehensionNode, args: Args, node: ExpressionNode): Shape | undefined {
@@ -1236,9 +1333,10 @@ class ShapeInference {
         if (clauses.length !== 1 || clauses[0].nodeType !== ParseNodeType.ComprehensionFor) {
             return undefined;
         }
-        const count = this.iterationCount(clauses[0].d.iterableExpr);
+        // Over something whose length isn't known: `_` of them.
+        const count = this.iterationCount(clauses[0].d.iterableExpr) ?? unknownDim;
         const element = comprehension.d.expr;
-        if (count === undefined || !isExpressionNode(element)) {
+        if (!isExpressionNode(element)) {
             return undefined;
         }
         const shape = this.shapeOf(element);
@@ -1258,9 +1356,9 @@ class ShapeInference {
         if (clauses.length !== 1 || clauses[0].nodeType !== ParseNodeType.ComprehensionFor) {
             return undefined;
         }
-        const count = this.iterationCount(clauses[0].d.iterableExpr);
+        const count = this.iterationCount(clauses[0].d.iterableExpr) ?? unknownDim;
         const element = comprehension.d.expr;
-        if (count === undefined || !isExpressionNode(element)) {
+        if (!isExpressionNode(element)) {
             return undefined;
         }
         const shape = this.shapeOf(element);
@@ -1311,7 +1409,10 @@ class ShapeInference {
         if (ellipsisCount > 1) {
             return undefined;
         }
-        const consuming = items.filter((item) => item.nodeType !== ParseNodeType.Ellipsis && !this.isNone(item)).length;
+        // A mask stands for as many dims as it has.
+        const consuming = items
+            .filter((item) => item.nodeType !== ParseNodeType.Ellipsis && !this.isNone(item))
+            .reduce((total, item) => total + (this.isBoolArray(item) ? this.shapeOf(item)?.dims.length ?? 1 : 1), 0);
         if (consuming > shape.dims.length) {
             return undefined;
         }
@@ -1332,6 +1433,26 @@ class ShapeInference {
                 }
                 dims.push(dim);
                 position++;
+            } else if (this.isTensor(item)) {
+                // One tensor index: a mask keeps `_` of the positions it covers (x[mask] with mask
+                // [B, T] on [B, T, E] is [_, E]); indices put their shape there (x[idx]).
+                if (items.filter((other) => this.isTensor(other)).length > 1) {
+                    return undefined;
+                }
+                const indexShape = this.shapeOf(item);
+                if (!indexShape) {
+                    return undefined;
+                }
+                if (this.isBoolArray(item)) {
+                    if (position + indexShape.dims.length > shape.dims.length) {
+                        return undefined;
+                    }
+                    dims.push(unknownDim);
+                    position += indexShape.dims.length;
+                } else {
+                    dims.push(...indexShape.dims);
+                    position++;
+                }
             } else {
                 const type = this.context.getType(item);
                 if (!isClassInstance(type) || !ClassType.isBuiltIn(type, 'int')) {
@@ -1650,6 +1771,10 @@ const keepShapeFunctions = new Set([
 const methodLikeFunctions = new Set([
     'norm',
     'vector_norm',
+    'masked_select',
+    'nonzero',
+    'argwhere',
+    'unique',
     ...keepShapeMethods,
     ...broadcastMethods,
     ...reduceMethods,
@@ -1910,7 +2035,7 @@ const keepDtypeNames = new Set([
     'detach', 'cpu', 'cuda', 'flip', 'fliplr', 'flipud', 'roll', 'narrow', 'tril', 'triu', 'masked_fill',
     'index_select', 'gather', 'take', 'take_along_dim', 'masked_select', 't', 'movedim', 'moveaxis',
     'clamp', 'clip', 'abs', 'neg', 'sign', 'diag', 'diagonal', 'pin_memory', 'requires_grad_', 'scatter',
-    'index_fill', 'zero_', 'fill_', 'masked_fill_', 'squeeze_', 'unsqueeze_', 'clamp_', 'detach_',
+    'index_fill', 'zero_', 'fill_', 'masked_fill_', 'squeeze_', 'unsqueeze_', 'clamp_', 'detach_', 'unique',
 ]);
 
 // Ones whose result is bool, or long, whatever goes in.
@@ -2895,6 +3020,9 @@ function parsePatternSide(text: string): PatternItem[] | undefined {
 // The dim size divided by the product of the given sizes: factors cancel ([3*E] / 3 is E), or it's
 // written as a division (E/nh).
 function divideDim(dim: string, divisors: string[]): string {
+    if (hasUnknownDim(dim) || divisors.some(hasUnknownDim)) {
+        return unknownDim;
+    }
     // Cancel the factors both have (3*E over 3 and nh leaves E over nh), then divide by the rest.
     const left = dimFactors(dim);
     const rest: string[] = [];
@@ -2916,6 +3044,9 @@ function divideDim(dim: string, divisors: string[]): string {
 
 // A product of sizes with divisions cancelled: nh and E/nh is E (and nh and hs, with hs = E/nh).
 function multiplyDims(dims: string[], derived = new Map<string, string>()): string {
+    if (dims.some(hasUnknownDim)) {
+        return unknownDim;
+    }
     const factors = dims.flatMap(dimFactors).map((factor) => derived.get(factor) ?? factor);
     for (let i = 0; i < factors.length; i++) {
         const parts = splitTopLevel(factors[i], (char) => char === '/');
