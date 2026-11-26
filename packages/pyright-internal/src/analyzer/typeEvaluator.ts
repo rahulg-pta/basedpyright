@@ -420,6 +420,7 @@ import {
 } from './typeUtils';
 import {
     applyShapeComment,
+    ShapeCommentOptions,
     recordUnshapedArgType,
     applyTensorShape,
     getIteratedTensorShape,
@@ -3953,6 +3954,22 @@ export function createTypeEvaluator(
         return tensorType;
     }
 
+    // torch.Tensor, for a shape comment that makes an empty list a list of tensors.
+    function shapeOptions(node: ParseNode): ShapeCommentOptions {
+        return {
+            getTensorType: () => {
+                const tensorClass = getTypeOfModule(node, 'Tensor', ['torch']);
+                return tensorClass && isInstantiableClass(tensorClass) && ClassType.isTorchTensor(tensorClass)
+                    ? tensorClass
+                    : undefined;
+            },
+            getBuiltinType: (name: string) => {
+                const builtin = getBuiltInObject(node, name);
+                return isClassInstance(builtin) ? builtin : undefined;
+            },
+        };
+    }
+
     function getTypeOfModule(node: ParseNode, symbolName: string, nameParts: string[]) {
         const fileInfo = nodeInfo.getFileInfo(node);
         const lookupResult = importLookup({ nameParts, importingFileUri: fileInfo.fileUri });
@@ -4235,10 +4252,10 @@ export function createTypeEvaluator(
 
         // A shape comment on the statement, for this name: also where the value isn't a
         // tuple, as when unpacking a generator, a list or a tensor
-        // (`q, k, v = (f(t) for t in qkv)  # each [B, nh, T, hs]`).
+        // (`q, k, v = (f(t) for t in qkv)  # [B, nh, T, hs]`).
         const shapeComment = getShapeCommentForTarget(nameNode);
         if (shapeComment) {
-            const shapedType = applyShapeComment(typeResult.type, shapeComment);
+            const shapedType = applyShapeComment(typeResult.type, shapeComment, undefined, shapeOptions(nameNode));
             if (shapedType !== typeResult.type) {
                 typeResult = { ...typeResult, type: shapedType };
             }
@@ -19526,7 +19543,7 @@ export function createTypeEvaluator(
 
         // A shape comment (`x = f()  # [B T]`) gives the assigned tensors that shape.
         if (node.d.shapeComment && !isShapeMarker(node.d.shapeComment)) {
-            rightHandType = applyShapeComment(rightHandType, node.d.shapeComment, node.d.leftExpr);
+            rightHandType = applyShapeComment(rightHandType, node.d.shapeComment, node.d.leftExpr, shapeOptions(node));
         }
 
         assignTypeToExpression(
@@ -22149,7 +22166,7 @@ export function createTypeEvaluator(
                                         // A shape comment on the return (`return x  # [B, T]`).
                                         const returnShape = returnNode.d.shapeComment;
                                         if (returnShape && !isShapeMarker(returnShape)) {
-                                            returnType = applyShapeComment(returnType, returnShape);
+                                            returnType = applyShapeComment(returnType, returnShape, returnNode.d.expr);
                                         }
 
                                         // If the type is a special form, use the special form instead.
@@ -25315,7 +25332,12 @@ export function createTypeEvaluator(
                         // A shape comment on the annotation (`logits: Tensor  # [B, T, V]`).
                         const shapeComment = getShapeCommentForTarget(declaration.node);
                         if (shapeComment) {
-                            declaredType = applyShapeComment(declaredType, shapeComment);
+                            declaredType = applyShapeComment(
+                                declaredType,
+                                shapeComment,
+                                undefined,
+                                shapeOptions(declaration.node)
+                            );
                         }
 
                         return { type: declaredType };
@@ -26476,7 +26498,9 @@ export function createTypeEvaluator(
             }
             const returnShape = returnNode.d.shapeComment;
             returnTypes.push(
-                returnShape && !isShapeMarker(returnShape) ? applyShapeComment(result.type, returnShape) : result.type
+                returnShape && !isShapeMarker(returnShape)
+                    ? applyShapeComment(result.type, returnShape, returnNode.d.expr)
+                    : result.type
             );
         }
 

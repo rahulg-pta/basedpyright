@@ -8,9 +8,9 @@ spaced = logits.exp()  # [B T V]
 last = logits[:, -1]  # [B, V]
 wrong = logits.sum(-1)  # [B, T, V]
 unknown = logits[logits > 0]  # [K]
-pair_a, pair_b = logits[0], logits[1]  # each [T, V]
+pair_a, pair_b = logits[0], logits[1]  # [T, V]
 pos_a, pos_b = logits, logits[0]  # [B, T, V], [T, V]
-gen_a, gen_b = (t for t in logits[:2])  # each [T, V]
+gen_a, gen_b = (t for t in logits[:2])  # [T, V]
 marker = logits.exp()  # [?]
 
 
@@ -49,3 +49,8 @@ def args(x: torch.Tensor):
     out.append(
         torch.stack([x[0]])  # [Q, B, T, E]
     )
+
+
+rows_list = [logits[0], logits[1]]  # [[T, V]]
+counted = [logits[0]]  # L * [[T, V]]
+declared: dict[str, torch.Tensor] = {}  # {str: [T, V]}

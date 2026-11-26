@@ -1082,25 +1082,31 @@ export interface AssignmentNode extends ParseNodeBase<ParseNodeType.Assignment> 
 // inside the brackets, kept as written. `each` gives every element of a tuple the shape.
 // `# [?]` gives no shape: it marks where the editor shows the shape the fork works out
 // (see getShapeMarkers).
+// What a shape comment says about one value, written the way Python writes the value:
+// `[B, T]` a tensor (`bool[T, T]` with a dtype), `[[B, T]]` a list (or any iterable) of them,
+// `L * [[B, T]]` with a count, `{str: [B, T]}` a dict's values, `([B], [T])` a tuple,
+// `([B, T], ...)` a tuple of any length, `[(...) -> ...]` a list of callables.
+export type ShapeSpec =
+    | { kind: 'tensor'; shape: string; dtype?: string | undefined }
+    | { kind: 'list'; element: ShapeSpec; count?: string | undefined }
+    | { kind: 'dict'; key: string; value: ShapeSpec }
+    | { kind: 'tuple'; items: ShapeSpec[]; repeated: boolean }
+    | { kind: 'signature'; inputs: string[]; outputs: string[]; text: string };
+
 export interface ShapeComment {
+    // One spec per name of a tuple target, left to right (`# [B, T+1], [B, T]`), or one for
+    // all of them (`# [B, T]`); a single name takes one.
+    specs: ShapeSpec[];
+
+    // The first spec's tensor shape and dtype, when it is a tensor (`?` for a `# [?]` marker),
+    // or a signature's text.
     shape: string;
-    each: boolean;
-
-    // `# [B, T+1], [B, T]`: one shape per name of a tuple target, left to right (`shape`
-    // is the first). Set only when there are two or more.
-    shapes?: string[] | undefined;
-
-    // A dtype written before the bracket: `# bool[T, T]`, `idx: long[B, T]` (normalized:
-    // int64 is long, float32 is float). `float` says it's a float tensor; none says nothing.
     dtype?: string | undefined;
-
-    // With `shapes`, the dtype of each (`# [B, T], long[B]`).
-    dtypes?: (string | undefined)[] | undefined;
 
     // The offset of the (first) closing bracket.
     closeBracketOffset: number;
 
-    // The offsets of the comment's `#` and of the end of its last `]` (unset for a
+    // The offsets of the comment's `#` and of the end of its last bracket (unset for a
     // docstring's `out:` line).
     commentStart?: number;
     commentEnd?: number;
@@ -1109,21 +1115,19 @@ export interface ShapeComment {
     // the shapes its calls take and give, matched against each call's arguments (see
     // TensorSignature in tensorShapes.ts). `shape` is then the whole text, as printed.
     signature?: { inputs: string[]; outputs: string[] } | undefined;
+
+    // An `out:` line naming several values (`out: x, y [B, T]`): one spec goes to all of them.
+    multi?: boolean | undefined;
 }
 
 export namespace ShapeComment {
     // The dtypes a shape comment can name before its bracket: `bool[T, T]`, `long[B, T]`.
     const dtypePattern =
         '(?:bool|long|int|short|uint8|int8|int16|int32|int64|half|bfloat16|float16|float32|float64|float|double|cfloat|complex64|complex128)';
-    const itemPattern = `${dtypePattern}?\\[[^\\]\\r\\n]*\\]`;
-    const shapeTextRegEx = new RegExp(
-        `^(each[ \\t]+)?(${dtypePattern})?\\[([^\\]\\r\\n]*)\\]((?:[ \\t]*,[ \\t]*${itemPattern})*)`
-    );
-    const shapeListPattern = `${itemPattern}(?:[ \\t]*,[ \\t]*${itemPattern})*`;
-    const signatureRegEx = new RegExp(
-        `^(each[ \\t]+)?\\([ \\t]*(${shapeListPattern})?[ \\t]*\\)[ \\t]*->[ \\t]*(${shapeListPattern})`
-    );
-    const itemRegEx = new RegExp(`(${dtypePattern})?\\[([^\\]\\r\\n]*)\\]`, 'g');
+    const dtypeRegEx = new RegExp(`^${dtypePattern}(?=\\[)`);
+    // A count before a list or tuple: `L * [[..]]`, `3 * ([..],)`.
+    const countPrefixRegEx = /^([A-Za-z_][A-Za-z0-9_.]*|\d+|\([^()\r\n]*\))[ \t]*\*[ \t]*(?=[[(])/;
+    const countSuffixRegEx = /^[ \t]*\*[ \t]*([A-Za-z_][A-Za-z0-9_.]*|\d+|\([^()\r\n]*\))/;
 
     const dtypeAliases: Record<string, string> = {
         int64: 'long',
@@ -1140,78 +1144,283 @@ export namespace ShapeComment {
         return dtype === undefined ? undefined : dtypeAliases[dtype] ?? dtype;
     }
 
-    function itemsOf(text: string | undefined): { shape: string; dtype: string | undefined }[] {
-        return text
-            ? [...text.matchAll(itemRegEx)].map((m) => ({ shape: m[2].trim(), dtype: normalizeDtype(m[1]) }))
-            : [];
+    // `<=B` (easy to type) is read as `≤B`, the form shapes print: at most B.
+    function normalizeShape(shape: string): string {
+        return shape.replace(/(?:<=|≤)\s*/g, '≤').trim();
     }
 
-    function shapesOf(text: string | undefined): string[] {
-        return itemsOf(text).map((item) => item.shape);
-    }
-
-    // Where a shape starts in the text: its `each `, dtype or `[` (-1: nowhere).
+    // Where a shape starts in the text (-1: nowhere): its dtype, count or opening bracket.
     export function search(text: string): number {
-        return text.search(new RegExp(`(each[ \\t]+)?${dtypePattern}?\\[`));
+        return text.search(
+            new RegExp(`(?:[A-Za-z_][A-Za-z0-9_.]*|\\d+)[ \\t]*\\*[ \\t]*[[(]|${dtypePattern}?\\[|[({]`)
+        );
     }
 
-    // The shapes at the start of the text: `[B, T]`, `each [B, T]` or `[B, T+1], [B, T]`,
-    // each maybe with a dtype (`bool[T, T]`), with the index of the first closing bracket.
+    // The text written for a spec, as a comment would write it.
+    export function write(spec: ShapeSpec): string {
+        switch (spec.kind) {
+            case 'tensor':
+                return `${spec.dtype ?? ''}[${spec.shape}]`;
+            case 'list': {
+                const list = `[${write(spec.element)}]`;
+                return spec.count !== undefined ? `${spec.count} * ${list}` : list;
+            }
+            case 'dict':
+                return `{${spec.key}: ${write(spec.value)}}`;
+            case 'tuple':
+                return spec.repeated
+                    ? `(${write(spec.items[0])}, ...)`
+                    : spec.items.length === 1
+                    ? `(${write(spec.items[0])},)`
+                    : `(${spec.items.map(write).join(', ')})`;
+            case 'signature':
+                return spec.text;
+        }
+    }
+
+    class Reader {
+        index = 0;
+        firstClose = -1;
+
+        constructor(readonly text: string) {}
+
+        skipSpaces() {
+            while (this.text[this.index] === ' ' || this.text[this.index] === '\t') {
+                this.index++;
+            }
+        }
+
+        eat(char: string): boolean {
+            this.skipSpaces();
+            if (this.text[this.index] === char) {
+                this.index++;
+                return true;
+            }
+            return false;
+        }
+
+        // A spec, or undefined (the reader is then left anywhere: callers restore it).
+        spec(): ShapeSpec | undefined {
+            const rest = this.text.slice(this.index);
+            const countMatch = rest.match(countPrefixRegEx);
+            if (countMatch) {
+                this.index += countMatch[0].length;
+                const counted = this.spec();
+                return counted && withCount(counted, countMatch[1].trim());
+            }
+            let spec: ShapeSpec | undefined;
+            const char = this.text[this.index];
+            if (char === '{') {
+                spec = this.dict();
+            } else if (char === '(') {
+                spec = this.tupleOrSignature();
+            } else {
+                spec = this.bracketed();
+            }
+            if (!spec || (spec.kind !== 'list' && spec.kind !== 'tuple')) {
+                return spec;
+            }
+            // `[[B, T]] * L`.
+            const suffix = this.text.slice(this.index).match(countSuffixRegEx);
+            if (suffix) {
+                this.index += suffix[0].length;
+                return withCount(spec, suffix[1].trim());
+            }
+            return spec;
+        }
+
+        // `[B, T]`, `bool[T, T]`, `[[B, T]]`, `[(...) -> ...]`.
+        bracketed(): ShapeSpec | undefined {
+            const dtypeMatch = this.text.slice(this.index).match(dtypeRegEx);
+            const dtype = dtypeMatch ? normalizeDtype(dtypeMatch[0]) : undefined;
+            if (dtypeMatch) {
+                this.index += dtypeMatch[0].length;
+            }
+            if (this.text[this.index] !== '[') {
+                return undefined;
+            }
+            this.index++;
+            this.skipSpaces();
+            const next = this.text[this.index];
+            if (dtype === undefined && (next === '[' || next === '(' || next === '{' || /^[A-Za-z0-9_.]+[ \t]*\*[ \t]*[[(]/.test(this.text.slice(this.index)))) {
+                // A list: its element. Else a tensor whose first dim has parens: `[(B*T), E]`.
+                const save = this.index;
+                const saveClose = this.firstClose;
+                const element = this.spec();
+                if (element && this.eat(']')) {
+                    this.noteClose(this.index - 1);
+                    return { kind: 'list', element };
+                }
+                this.index = save;
+                this.firstClose = saveClose;
+            }
+            const close = this.text.indexOf(']', this.index);
+            const lineEnd = this.text.slice(this.index).search(/[\r\n]/);
+            if (close < 0 || (lineEnd >= 0 && this.index + lineEnd < close)) {
+                return undefined;
+            }
+            const shape = normalizeShape(this.text.slice(this.index, close));
+            this.noteClose(close);
+            this.index = close + 1;
+            return { kind: 'tensor', shape, ...(dtype !== undefined ? { dtype } : {}) };
+        }
+
+        // `{str: [B, T]}`.
+        dict(): ShapeSpec | undefined {
+            this.index++;
+            const colon = this.text.indexOf(':', this.index);
+            if (colon < 0) {
+                return undefined;
+            }
+            const key = this.text.slice(this.index, colon).trim();
+            if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(key)) {
+                return undefined;
+            }
+            this.index = colon + 1;
+            this.skipSpaces();
+            const value = this.spec();
+            if (!value || !this.eat('}')) {
+                return undefined;
+            }
+            return { kind: 'dict', key, value };
+        }
+
+        // `([B], [T])`, `([B, T], ...)`, `([B, T],)`, or a signature `([..., E]) -> [..., V]`.
+        tupleOrSignature(): ShapeSpec | undefined {
+            const start = this.index;
+            this.index++;
+            const items: ShapeSpec[] = [];
+            let repeated = false;
+            let trailingComma = false;
+            this.skipSpaces();
+            while (this.text[this.index] !== ')') {
+                if (this.text.startsWith('...', this.index) && items.length === 1) {
+                    this.index += 3;
+                    repeated = true;
+                    this.skipSpaces();
+                    break;
+                }
+                const item = this.spec();
+                if (!item) {
+                    return undefined;
+                }
+                items.push(item);
+                trailingComma = this.eat(',');
+                if (!trailingComma) {
+                    break;
+                }
+                this.skipSpaces();
+            }
+            if (!this.eat(')')) {
+                return undefined;
+            }
+            // A signature: what follows is `-> outputs`.
+            const arrow = this.text.slice(this.index).match(/^[ \t]*->[ \t]*/);
+            if (arrow) {
+                if (!items.every((item) => item.kind === 'tensor') || repeated) {
+                    return undefined;
+                }
+                this.index += arrow[0].length;
+                const outputs: ShapeSpec[] = [];
+                while (true) {
+                    const save = this.index;
+                    const output = this.bracketed();
+                    if (!output || output.kind !== 'tensor') {
+                        this.index = save;
+                        break;
+                    }
+                    outputs.push(output);
+                    const before = this.index;
+                    if (!this.eat(',')) {
+                        break;
+                    }
+                    this.skipSpaces();
+                    if (this.text[this.index] !== '[' && !dtypeRegEx.test(this.text.slice(this.index))) {
+                        this.index = before;
+                        break;
+                    }
+                }
+                if (outputs.length === 0) {
+                    return undefined;
+                }
+                const inputs = items.map((item) => (item as { shape: string }).shape);
+                const outs = outputs.map((item) => (item as { shape: string }).shape);
+                const text = `(${inputs.map((input) => `[${input}]`).join(', ')}) -> ${outs
+                    .map((output) => `[${output}]`)
+                    .join(', ')}`;
+                return { kind: 'signature', inputs, outputs: outs, text };
+            }
+            // `(x)` without a comma isn't a tuple.
+            if (items.length === 0 || (items.length === 1 && !repeated && !trailingComma)) {
+                this.index = start;
+                return undefined;
+            }
+            return { kind: 'tuple', items, repeated };
+        }
+
+        noteClose(offset: number) {
+            if (this.firstClose < 0 || offset < this.firstClose) {
+                this.firstClose = offset;
+            }
+        }
+    }
+
+    function withCount(spec: ShapeSpec, count: string): ShapeSpec | undefined {
+        if (spec.kind === 'list') {
+            return { ...spec, count };
+        }
+        if (spec.kind === 'tuple' && spec.items.length === 1 && !spec.repeated) {
+            // `3 * ([B],)`: that many; a count that isn't a number gives a tuple of any length.
+            return /^\d+$/.test(count) && Number(count) <= 64
+                ? { kind: 'tuple', items: Array(Number(count)).fill(spec.items[0]), repeated: false }
+                : { kind: 'tuple', items: spec.items, repeated: true };
+        }
+        return undefined;
+    }
+
+    // The specs at the start of the text: one, or several separated by commas (`[B, T+1], [B, T]`),
+    // with the index of the first closing bracket and the length read. Text after them (`# [B, T]:
+    // the guess`, `# [C], mean over positions`) is the reader's.
     export function parse(
         text: string
     ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
-        const parsed = parseRaw(text);
-        if (!parsed) {
+        const reader = new Reader(text);
+        const first = reader.spec();
+        if (!first) {
             return undefined;
         }
-        // `<=B` (easy to type) is read as `≤B`, the form shapes print: at most B.
-        const normalize = (shape: string) => shape.replace(/(?:<=|≤)\s*/g, '≤');
+        const specs = [first];
+        while (true) {
+            const save = reader.index;
+            if (!reader.eat(',')) {
+                break;
+            }
+            reader.skipSpaces();
+            const next = reader.spec();
+            if (!next) {
+                reader.index = save;
+                break;
+            }
+            specs.push(next);
+        }
+        const length = reader.index;
+        const closeIndex = reader.firstClose >= 0 ? reader.firstClose : length - 1;
+        if (first.kind === 'signature') {
+            if (specs.length > 1) {
+                return undefined;
+            }
+            return {
+                specs,
+                shape: first.text,
+                signature: { inputs: first.inputs, outputs: first.outputs },
+                closeIndex,
+                length,
+            };
+        }
         return {
-            ...parsed,
-            shape: parsed.signature ? parsed.shape.replace(/(?:<=|≤)\s*/g, '≤') : normalize(parsed.shape),
-            shapes: parsed.shapes?.map(normalize),
-            signature: parsed.signature && {
-                inputs: parsed.signature.inputs.map(normalize),
-                outputs: parsed.signature.outputs.map(normalize),
-            },
-        };
-    }
-
-    function parseRaw(
-        text: string
-    ): (Omit<ShapeComment, 'closeBracketOffset'> & { closeIndex: number; length: number }) | undefined {
-        // A signature's dtypes are read past: its calls match shapes only.
-        const signatureMatch = text.match(signatureRegEx);
-        if (signatureMatch) {
-            const inputs = shapesOf(signatureMatch[2]);
-            const outputs = shapesOf(signatureMatch[3]);
-            const shape = `(${inputs.map((input) => `[${input}]`).join(', ')}) -> ${outputs
-                .map((output) => `[${output}]`)
-                .join(', ')}`;
-            const length = signatureMatch[0].length;
-            return { shape, each: !!signatureMatch[1], signature: { inputs, outputs }, closeIndex: length - 1, length };
-        }
-        const match = text.match(shapeTextRegEx);
-        if (!match) {
-            return undefined;
-        }
-        const shape = match[3].trim();
-        const each = !!match[1];
-        const dtype = normalizeDtype(match[2]);
-        const closeIndex = (match[1]?.length ?? 0) + (match[2]?.length ?? 0) + 1 + match[3].length;
-        const length = match[0].length;
-        const withDtype = dtype !== undefined ? { dtype } : {};
-        if (!match[4] || each) {
-            return { shape, each, ...withDtype, closeIndex, length };
-        }
-        const rest = itemsOf(match[4]);
-        const dtypes = [dtype, ...rest.map((item) => item.dtype)];
-        return {
-            shape,
-            each,
-            ...withDtype,
-            shapes: [shape, ...rest.map((item) => item.shape)],
-            ...(dtypes.some((d) => d !== undefined) ? { dtypes } : {}),
+            specs,
+            shape: first.kind === 'tensor' ? first.shape : write(first),
+            ...(first.kind === 'tensor' && first.dtype !== undefined ? { dtype: first.dtype } : {}),
             closeIndex,
             length,
         };

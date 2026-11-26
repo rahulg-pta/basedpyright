@@ -71,3 +71,11 @@ def arg_marker(x: torch.Tensor):
     print(
         x.float(),  # [?]
     )
+
+
+# Containers: a list's marker reads `[[B, T]]`, a tuple's `([B, T], [B, T])`.
+def container_markers(x: torch.Tensor):
+    # x: [B, T]
+    xs = [x.float()]  # [?]
+    pair = (x.float(), x.float())  # [?]
+    return xs, pair

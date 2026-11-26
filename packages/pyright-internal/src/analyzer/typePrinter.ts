@@ -1203,6 +1203,26 @@ function printObjectTypeForClassInternal(
         return `${objName}[${elementText}]`;
     }
 
+    // A list with a count from its comment (`attn: list[Tensor]  # L * [[B, T, E]]`):
+    // list[L * Tensor[B, T, E]].
+    if (
+        type.priv.torchModuleListLength !== undefined &&
+        !type.priv.torchModuleListElement &&
+        type.priv.typeArgs?.length === 1
+    ) {
+        const elementText = printTypeInternal(
+            type.priv.typeArgs[0],
+            printTypeFlags,
+            returnTypeCallback,
+            uniqueNameMap,
+            recursionTypes,
+            recursionCount,
+            importTracker
+        );
+        const counted = isUnion(type.priv.typeArgs[0]) ? `(${elementText})` : elementText;
+        return `${objName}[${type.priv.torchModuleListLength} * ${counted}]`;
+    }
+
     // An nn.Sequential built from modules prints them in order: Sequential[Linear, GELU, Linear].
     if (type.priv.torchSequentialModules && ClassType.isTorchSequential(type)) {
         const moduleTexts = type.priv.torchSequentialModules.map((module) =>

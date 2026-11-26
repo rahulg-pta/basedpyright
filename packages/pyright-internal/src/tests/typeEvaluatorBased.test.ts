@@ -430,7 +430,7 @@ test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', ()
     validateResults(analysisResults, 0);
 });
 
-test('shapes in containers: each [S] on lists and dicts, shared shapes, argument comments, norm', () => {
+test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
@@ -459,14 +459,15 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         '6:32-43 Shape comment "[B, T, V]" can be removed: the shape is worked out without it',
         '7:23-32 Shape comment "[B T V]" can be removed: the shape is worked out without it', // spaces or commas
         '8:22-30 Shape comment "[B, V]" can be removed: the shape is worked out without it',
-        '11:39-52 Shape comment "each [T, V]" can be removed: the shape is worked out without it',
+        '11:39-47 Shape comment "[T, V]" can be removed: the shape is worked out without it', // one shape for both names
         '12:34-53 Shape comment "[B, T, V], [T, V]" can be removed: the shape is worked out without it',
-        '13:40-53 Shape comment "each [T, V]" can be removed: the shape is worked out without it', // a generator's elements
+        '13:40-48 Shape comment "[T, V]" can be removed: the shape is worked out without it', // a generator's elements
         '19:4-17 Shape comment "[B, T]" can be removed: the shape is worked out without it', // an `out:` line
         '31:20-28 Shape comment "[B, T]" can be removed: the shape is worked out without it', // after the signature's colon
         '37:29-41 Shape comment "long[B, T]" can be removed: the shape is worked out without it', // the same dtype
         '38:23-34 Shape comment "[B, T, V]" can be removed: the shape is worked out without it', // no dtype written: the shape's enough
         '47:34-39 Shape comment "[C]" can be removed: the shape is worked out without it', // an argument's comment (not [Q, B, T, E]: a count)
+        '54:36-46 Shape comment "[[T, V]]" can be removed: the shape is worked out without it', // a list's elements (not `L * [[T, V]]`: a count)
     ]);
 });
 

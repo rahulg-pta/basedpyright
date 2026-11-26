@@ -338,7 +338,13 @@ export abstract class RealLanguageServer extends LanguageServerBase {
             return getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
                 (marker) => {
                     const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
-                    return { line: position.line, character: position.character, text: marker.text, prefix: marker.prefix };
+                    return {
+                        line: position.line,
+                        character: position.character,
+                        text: marker.text,
+                        prefix: marker.prefix,
+                        suffix: marker.suffix,
+                    };
                 }
             );
         }, token);
