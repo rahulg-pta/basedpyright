@@ -1167,6 +1167,12 @@ function printObjectTypeForClassInternal(
 
     // A tensor with a shape comment prints it: Tensor[B T V].
     // A non-float dtype before it: Tensor bool[T, T], or Tensor bool with no shape.
+    // A numpy array with a shape prints like a tensor, its dtype from its type arguments:
+    // ndarray int64[n, T+1].
+    if (type.priv.tensorShape !== undefined && ClassType.isNumpyArray(type)) {
+        const numpyDtype = ClassType.numpyDtypeName(type);
+        return `${objName}${numpyDtype !== undefined ? ` ${numpyDtype}` : ''}[${type.priv.tensorShape}]`;
+    }
     if (type.priv.tensorShape !== undefined || type.priv.tensorDtype !== undefined) {
         const dtype = type.priv.tensorDtype !== undefined ? ` ${type.priv.tensorDtype}` : '';
         return `${objName}${dtype}${type.priv.tensorShape !== undefined ? `[${type.priv.tensorShape}]` : ''}`;

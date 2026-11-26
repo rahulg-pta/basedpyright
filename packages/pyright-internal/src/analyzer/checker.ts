@@ -130,7 +130,7 @@ import {
     TypeEvaluator,
     TypeResult,
 } from './typeEvaluatorTypes';
-import { getRedundantReturnShape, getRedundantShapeComment } from './tensorShapes';
+import { getRedundantArgShapeComment, getRedundantReturnShape, getRedundantShapeComment } from './tensorShapes';
 import {
     enumerateLiteralsForType,
     getElementTypeForContainerNarrowing,
@@ -857,6 +857,23 @@ export class Checker extends ParseTreeWalker {
     }
 
     override visitCall(node: CallNode): boolean {
+        // An argument's trailing shape comment the fork works out anyway.
+        if (this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+            node.d.args.forEach((arg) => {
+                const redundant = arg.d.shapeComment
+                    ? getRedundantArgShapeComment(arg, (expr) => this._evaluator.getType(expr))
+                    : undefined;
+                if (redundant) {
+                    this._evaluator.addDiagnosticForTextRange(
+                        this._fileInfo,
+                        DiagnosticRule.reportRedundantShapeComment,
+                        LocMessage.redundantShapeComment().format({ shape: redundant.shape }),
+                        { start: redundant.start, length: redundant.end - redundant.start }
+                    );
+                }
+            });
+        }
+
         this._validateIsInstanceCall(node);
 
         this._validateIllegalDefaultParamInitializer(node);

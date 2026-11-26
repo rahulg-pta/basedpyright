@@ -50,5 +50,6 @@ test('a # [?] marker gets the shape worked out for the line', () => {
         '63: boolB, T], long[B, T', // one per name, each with its dtype
         '64: each boolB, T', // `each bool[B, T]`
         '65: longB, T', // `return idx  # long[B, T]`
+        '72: B, T', // an argument's `# [?]`
     ]);
 });

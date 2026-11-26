@@ -38,3 +38,14 @@ def dtypes(logits: torch.Tensor):
     hit = logits == 0  # [B, T, V]
     same = logits.argmax(-1)  # float[B, T]
     other = logits.argmax(-1)  # bool[B, T]
+
+
+def args(x: torch.Tensor):
+    # x: [C, B, T, E]
+    out = []
+    out.append(
+        x[:, 0, -1].norm(dim=-1)  # [C], at the last position
+    )
+    out.append(
+        torch.stack([x[0]])  # [Q, B, T, E]
+    )

@@ -63,3 +63,11 @@ def masks(x: torch.Tensor, idx: torch.Tensor):
     a, b = x == 0, idx  # [?]
     c, d = x == 0, x == 1  # [?]
     return idx  # [?]
+
+
+# An argument's `# [?]`.
+def arg_marker(x: torch.Tensor):
+    # x: [B, T]
+    print(
+        x.float(),  # [?]
+    )

@@ -1192,6 +1192,43 @@ export namespace ClassType {
         );
     }
 
+    // A numpy array (numpy.ndarray or a subclass): takes shapes like a tensor, its dtype stays in
+    // its type arguments.
+    export function isNumpyArray(classType: ClassType): boolean {
+        return classType.shared.mro.some((mroClass) => isClass(mroClass) && mroClass.shared.fullName === 'numpy.ndarray');
+    }
+
+    // What shape comments and worked-out shapes apply to: torch tensors and numpy arrays.
+    export function isShapedArray(classType: ClassType): boolean {
+        return isTorchTensor(classType) || isNumpyArray(classType);
+    }
+
+    // A numpy array's dtype by name, from its dtype[...] type argument: int64, uint16, float32,
+    // bool (undefined when not known).
+    export function numpyDtypeName(classType: ClassType): string | undefined {
+        const dtypeArg = classType.priv.typeArgs?.[1];
+        if (!dtypeArg || !isClass(dtypeArg) || dtypeArg.shared.name !== 'dtype') {
+            return undefined;
+        }
+        const scalar = dtypeArg.priv.typeArgs?.[0];
+        if (!scalar || !isClass(scalar)) {
+            return undefined;
+        }
+        const bitArg = scalar.priv.typeArgs?.[0];
+        const bits = bitArg && isClass(bitArg) ? /^_(\d+)Bit$/.exec(bitArg.shared.name)?.[1] : undefined;
+        const kinds: Record<string, string> = {
+            signedinteger: 'int',
+            unsignedinteger: 'uint',
+            floating: 'float',
+            complexfloating: 'complex',
+        };
+        if (scalar.shared.name in kinds) {
+            return bits ? `${kinds[scalar.shared.name]}${bits}` : undefined;
+        }
+        const name = scalar.shared.name.replace(/_$/, '');
+        return ['generic', 'number', 'integer', 'inexact', 'object'].includes(name) ? undefined : name;
+    }
+
     export function cloneForTensorShape(classType: ClassType, shape: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorShape = shape;

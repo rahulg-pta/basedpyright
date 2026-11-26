@@ -52,6 +52,8 @@ import { ServiceProvider } from '../common/serviceProvider';
 import { Position, Range, TextRange } from '../common/textRange';
 import { Uri } from '../common/uri/uri';
 import {
+    AugmentedAssignmentNode,
+    BinaryOperationNode,
     ExpressionNode,
     FunctionNode,
     IndexNode,
@@ -59,6 +61,7 @@ import {
     ParseNode,
     ParseNodeType,
     StringNode,
+    UnaryOperationNode,
 } from '../parser/parseNodes';
 import { getArgumentNode, getInfoNode, improveNodeByOffset, isLiteralNode, nodeRange } from '../parser/parseNodeUtils';
 import { ParseFileResults } from '../parser/parser';
@@ -371,11 +374,14 @@ export class HoverProvider {
         if (baseNode === undefined) {
             return null;
         }
-        const isBaseLiteral = isLiteralNode(baseNode);
+        // A subscript's bracket or an operator gives its index or operation, though the bracket's
+        // offset is also the end of the name or number before it.
+        const operationNode = this._getOperationAtToken(baseNode, offset);
+        const isBaseLiteral = !operationNode && isLiteralNode(baseNode);
         const argumentNode = getArgumentNode(baseNode);
 
         // Go up the parse tree until we find a node that we can determine a hover message for.
-        let currentNode: ParseNode | undefined = improveNodeByOffset(baseNode, offset);
+        let currentNode: ParseNode | undefined = operationNode ?? improveNodeByOffset(baseNode, offset);
         // When hovering over the key of a `TypedDict` item access, use the argument for highlighting.
         let rangeOverride: ParseNode | undefined = undefined;
         while (currentNode) {
@@ -476,6 +482,12 @@ export class HoverProvider {
                         getTypeOfOperatorNode(this._evaluator, infoNode),
                         argumentNode !== undefined
                     );
+                    // A tensor or numpy array: what the expression gives, in place of the dunder
+                    // method it calls (whose declared return wouldn't show a worked-out shape).
+                    if (!isBaseLiteral && !isTypedDictItem && this._isShapedArrayResult(infoNode)) {
+                        parts.length = 0;
+                        this._addResultLineForOperation(parts, infoNode);
+                    }
                     if (isBaseLiteral && !isTypedDictItem) {
                         // no hover message for literals unless they reference TypedDict keys,
                         // or the known keys of a frozendict
@@ -848,6 +860,86 @@ export class HoverProvider {
         };
 
         return forEachDeclaration(typeResult, handleDeclaration, isArgument);
+    }
+
+    private _isShapedArrayResult(node: ExpressionNode): boolean {
+        const type = this._evaluator.getType(node);
+        let found = false;
+        doForEachSubtype(type ?? UnknownType.create(), (subtype) => {
+            if (isClassInstance(subtype) && ClassType.isShapedArray(subtype)) {
+                found = true;
+            }
+        });
+        return found;
+    }
+
+    // The index whose `[` or `]` is at the offset, or the operation whose operator is.
+    private _getOperationAtToken(baseNode: ParseNode, offset: number): ParseNode | undefined {
+        const token = ParseTreeUtils.getTokenOverlapping(this._parseResults!.tokenizerOutput.tokens, offset);
+        if (!token) {
+            return undefined;
+        }
+        const isBracket = token.type === TokenType.OpenBracket || token.type === TokenType.CloseBracket;
+        if (!isBracket && token.type !== TokenType.Operator && token.type !== TokenType.Keyword) {
+            return undefined;
+        }
+        for (let node: ParseNode | undefined = baseNode; node; node = node.parent) {
+            if (isBracket && node.nodeType === ParseNodeType.Index) {
+                if (
+                    (token.type === TokenType.OpenBracket && token.start === TextRange.getEnd(node.d.leftExpr)) ||
+                    (token.type === TokenType.CloseBracket && TextRange.getEnd(token) === TextRange.getEnd(node))
+                ) {
+                    return node;
+                }
+            }
+            if (!isBracket && node.nodeType === ParseNodeType.BinaryOperation) {
+                if (token.start >= TextRange.getEnd(node.d.leftExpr) && TextRange.getEnd(token) <= node.d.rightExpr.start) {
+                    return node;
+                }
+            }
+            if (!isBracket && node.nodeType === ParseNodeType.UnaryOperation && node.start === token.start) {
+                return node;
+            }
+        }
+        return undefined;
+    }
+
+    // `(index) Tensor[C, B, T, E][:, 0, -1] -> Tensor[C, E]` on a subscript's brackets, and
+    // `(operator) Tensor[B, T] > Tensor[B, T] -> Tensor bool[B, T]` on an operator: the
+    // operands' types, the operation as written, and the type it gives.
+    private _addResultLineForOperation(
+        parts: HoverTextPart[],
+        node: UnaryOperationNode | BinaryOperationNode | AugmentedAssignmentNode | IndexNode
+    ) {
+        if (!this._parseResults) {
+            return;
+        }
+        const print = (expr: ExpressionNode) => {
+            const type = this._evaluator.getType(expr);
+            return type ? this._evaluator.printType(type) : 'Unknown';
+        };
+        const text = (start: number, end: number) => this._parseResults!.text.slice(start, end).replace(/\s+/g, ' ').trim();
+        let line: string;
+        switch (node.nodeType) {
+            case ParseNodeType.Index: {
+                const subscript = text(TextRange.getEnd(node.d.leftExpr), TextRange.getEnd(node));
+                line = `(index) ${print(node.d.leftExpr)}${subscript} -> ${print(node)}`;
+                break;
+            }
+            case ParseNodeType.BinaryOperation: {
+                const operator = text(TextRange.getEnd(node.d.leftExpr), node.d.rightExpr.start);
+                line = `(operator) ${print(node.d.leftExpr)} ${operator} ${print(node.d.rightExpr)} -> ${print(node)}`;
+                break;
+            }
+            case ParseNodeType.UnaryOperation: {
+                const operator = text(node.start, node.d.expr.start);
+                line = `(operator) ${operator}${operator.length > 1 ? ' ' : ''}${print(node.d.expr)} -> ${print(node)}`;
+                break;
+            }
+            default:
+                return;
+        }
+        this._addResultsPart(parts, line, /* python */ true);
     }
 
     // For the literal key of user['name'], where user is a frozendict with known

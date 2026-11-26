@@ -2209,6 +2209,8 @@ export interface ArgumentNode extends ParseNodeBase<ParseNodeType.Argument> {
         argCategory: ArgCategory;
         name: NameNode | undefined;
         valueExpr: ExpressionNode;
+        // A shape comment ending the argument's line: `stack=torch.stack(parts),  # [C, B, T, E]`.
+        shapeComment?: ShapeComment | undefined;
     };
 }
 

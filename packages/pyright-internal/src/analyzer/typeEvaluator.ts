@@ -420,6 +420,7 @@ import {
 } from './typeUtils';
 import {
     applyShapeComment,
+    recordUnshapedArgType,
     applyTensorShape,
     getIteratedTensorShape,
     getParamShapeFromDocstring,
@@ -429,7 +430,6 @@ import {
     inferTensorShape,
     applySignatureToShapes,
     isShapeMarker,
-    removeTensorShapes,
 } from './tensorShapes';
 import { Commands } from '../commands/commands';
 import { moduleIsInList } from './pythonPathUtils';
@@ -1648,6 +1648,22 @@ export function createTypeEvaluator(
                 node.nodeType === ParseNodeType.MemberAccess)
         ) {
             const shapedType = inferTensorShape(node, typeResult.type, tensorShapeContext);
+            if (shapedType !== typeResult.type) {
+                typeResult = { ...typeResult, type: shapedType };
+            }
+        }
+
+        // An argument with a shape comment at its line's end: `stack=torch.stack(parts),  # [C, B, T, E]`.
+        const argNode = node.parent;
+        if (
+            (flags & EvalFlags.TypeExpression) === 0 &&
+            argNode?.nodeType === ParseNodeType.Argument &&
+            argNode.d.valueExpr === node &&
+            argNode.d.shapeComment &&
+            !isShapeMarker(argNode.d.shapeComment)
+        ) {
+            recordUnshapedArgType(argNode, typeResult.type);
+            const shapedType = applyShapeComment(typeResult.type, argNode.d.shapeComment);
             if (shapedType !== typeResult.type) {
                 typeResult = { ...typeResult, type: shapedType };
             }
@@ -4300,7 +4316,7 @@ export function createTypeEvaluator(
                     isClassInstance(destType) &&
                     (destType.priv.tensorShape !== undefined || destType.priv.tensorDtype !== undefined) &&
                     isClassInstance(assigned) &&
-                    ClassType.isTorchTensor(assigned) &&
+                    ClassType.isShapedArray(assigned) &&
                     ClassType.isSameGenericClass(destType, assigned)
                 ) {
                     destType = ClassType.cloneForTensorDtype(
@@ -16411,10 +16427,10 @@ export function createTypeEvaluator(
                 stripTypeForm(convertSpecialFormToRuntimeValue(stripLiteralValue(t.type), flags, !hasExpectedType))
             )
         );
+        // Values keep their tensors' shapes when they all share one (joining different shapes drops
+        // them), as a dict's value type is fixed by its first values.
         const valueTypes = valueTypeResults.map((t) =>
-            removeTensorShapes(
-                stripTypeForm(convertSpecialFormToRuntimeValue(stripLiteralValue(t.type), flags, !hasExpectedType))
-            )
+            stripTypeForm(convertSpecialFormToRuntimeValue(stripLiteralValue(t.type), flags, !hasExpectedType))
         );
 
         if (keyTypes.length > 0) {
@@ -17012,7 +17028,9 @@ export function createTypeEvaluator(
             }
         });
 
-        entryTypes = entryTypes.map((t) => removeTensorShapes(stripLiteralValue(t)));
+        // Entries keep their tensors' shapes when they all share one (joining different shapes drops
+        // them): a list's element type is fixed by its first contents, shapes as much as classes.
+        entryTypes = entryTypes.map((t) => stripLiteralValue(t));
 
         let inferredEntryType: Type = hasExpectedType ? AnyType.create() : UnknownType.create();
         if (entryTypes.length > 0) {
@@ -26488,7 +26506,7 @@ export function createTypeEvaluator(
 
     // A torch Tensor with no shape: a `-> Tensor` annotation keeps the shape the body gives.
     function isShapeableTensor(type: ClassType) {
-        return ClassType.isTorchTensor(type) && type.priv.tensorShape === undefined && type.priv.tensorDtype === undefined;
+        return ClassType.isShapedArray(type) && type.priv.tensorShape === undefined && type.priv.tensorDtype === undefined;
     }
 
     // Whether a dict, frozendict or SimpleNamespace without known keys appears in the type.

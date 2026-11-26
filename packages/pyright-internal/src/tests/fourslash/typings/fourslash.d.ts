@@ -285,6 +285,14 @@ declare namespace _ {
             verifyCodeActionCount?: boolean
         ): Promise<any>;
         verifyHover(kind: string, map: { [marker: string]: string | null }): void;
+        verifyHoverRanges(
+            kind: string,
+            map: {
+                [marker: string]:
+                    | [string, { start: { line: number; character: number }; end: { line: number; character: number } }]
+                    | null;
+            }
+        ): void;
         verifyCompletion(
             verifyMode: FourSlashVerificationMode,
             docFormat: MarkupKind,

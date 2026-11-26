@@ -55,11 +55,14 @@ reveal_type(img, expected_text="Tensor")
 n = 3  # [C]
 reveal_type(n, expected_text="Literal[3]")
 
-# A list or set can later hold tensors of other shapes: its element type has none.
+# A list, set or dict keeps the shape its tensors share (its element type is fixed by its first
+# contents); different shapes give none.
 xs = [logits, logits]
-reveal_type(xs, expected_text="list[Tensor]")
-reveal_type({logits}, expected_text="set[Tensor]")
-reveal_type([t for t in (logits,)], expected_text="list[Tensor]")
+reveal_type(xs, expected_text="list[Tensor[C B T V]]")
+reveal_type({logits}, expected_text="set[Tensor[C B T V]]")
+reveal_type([t for t in (logits,)], expected_text="list[Tensor[C B T V]]")
+reveal_type({"a": logits}, expected_text="dict[{'a': Tensor[C B T V]}]")
+reveal_type([logits, x], expected_text="list[Tensor]")
 reveal_type((logits, x), expected_text="tuple[Tensor[C B T V], Tensor[(B*T) E]]")
 
 

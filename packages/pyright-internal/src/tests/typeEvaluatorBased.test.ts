@@ -422,6 +422,22 @@ test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool
     validateResults(analysisResults, 0);
 });
 
+test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/numpy_arrays.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
+test('shapes in containers: each [S] on lists and dicts, shared shapes, argument comments, norm', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/collections.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
@@ -450,6 +466,7 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         '31:20-28 Shape comment "[B, T]" can be removed: the shape is worked out without it', // after the signature's colon
         '37:29-41 Shape comment "long[B, T]" can be removed: the shape is worked out without it', // the same dtype
         '38:23-34 Shape comment "[B, T, V]" can be removed: the shape is worked out without it', // no dtype written: the shape's enough
+        '47:34-39 Shape comment "[C]" can be removed: the shape is worked out without it', // an argument's comment (not [Q, B, T, E]: a count)
     ]);
 });
 

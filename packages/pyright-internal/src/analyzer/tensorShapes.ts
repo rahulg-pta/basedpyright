@@ -32,7 +32,7 @@ import {
 import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
-import { ClassType, FunctionType, OverloadedType, Type, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
+import { ClassType, FunctionType, OverloadedType, Type, isAnyOrUnknown, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
 import { isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
@@ -75,6 +75,16 @@ export function applyShapeComment(type: Type, comment: ShapeComment, target?: Ex
                         type: applyTensorShape(arg.type, comment.shape, comment.dtype),
                     }))
                 );
+            }
+            // A declared list of tensors (`attn: list[Tensor]  # each [B, T, E]`), a dict's values
+            // (`acts: dict[str, Tensor]  # each [B, T, E]`), a Sequence, Iterator, ...: the type
+            // arguments that are tensors.
+            const typeArgs = isClassInstance(subtype) ? subtype.priv.typeArgs : undefined;
+            if (isClassInstance(subtype) && typeArgs && typeArgs.length > 0) {
+                const shaped = typeArgs.map((arg) => applyTensorShape(arg, comment.shape, comment.dtype));
+                return shaped.every((arg, index) => arg === typeArgs[index])
+                    ? subtype
+                    : ClassType.specialize(subtype, shaped, subtype.priv.isTypeArgExplicit);
             }
             return subtype;
         });
@@ -142,7 +152,11 @@ function applyShapesByPosition(
 // the dtype the tensor has stays.
 export function applyTensorShape(type: Type, shape: string, dtype?: string): Type {
     return mapSubtypes(type, (subtype) => {
-        if (isClassInstance(subtype) && ClassType.isTorchTensor(subtype)) {
+        if (isClassInstance(subtype) && ClassType.isShapedArray(subtype)) {
+            if (ClassType.isNumpyArray(subtype)) {
+                // A numpy array's dtype is in its type arguments.
+                return ClassType.cloneForTensorShape(subtype, shape);
+            }
             const shaped = ClassType.cloneForTensorShape(subtype, shape);
             return dtype === undefined ? shaped : ClassType.cloneForTensorDtype(shaped, dtype === 'float' ? undefined : dtype);
         }
@@ -154,7 +168,7 @@ export function applyTensorShape(type: Type, shape: string, dtype?: string): Typ
 // modules of an nn.ModuleList or the elements of a tuple.
 function applyTensorSignature(type: Type, signature: string, each: boolean): Type {
     return mapSubtypes(type, (subtype) => {
-        if (!isClassInstance(subtype) || ClassType.isTorchTensor(subtype)) {
+        if (!isClassInstance(subtype) || ClassType.isShapedArray(subtype)) {
             return subtype;
         }
         if (!each) {
@@ -219,7 +233,8 @@ function pickComment(comment: ShapeComment, target: ExpressionNode, leaf: ParseN
         return undefined;
     }
     if (!leaf) {
-        return comment.each || comment.shapes ? undefined : comment;
+        // `each` on one name: the elements of the tuple or list it holds.
+        return comment.shapes ? undefined : comment;
     }
     if (comment.each) {
         return { ...comment, each: false };
@@ -827,7 +842,20 @@ class ShapeInference {
 
     isTensor(node: ExpressionNode): boolean {
         const type = this.context.getType(node);
-        return isClassInstance(type) && ClassType.isTorchTensor(type);
+        return isClassInstance(type) && ClassType.isShapedArray(type);
+    }
+
+    isNumpyArray(node: ExpressionNode): boolean {
+        const type = this.context.getType(node);
+        return isClassInstance(type) && ClassType.isNumpyArray(type);
+    }
+
+    // A numpy array's dtype as torch names it (int64 -> long, float64 -> double; float32 is the
+    // default float, so none).
+    numpyArrayDtype(node: ExpressionNode): string | undefined {
+        const type = this.context.getType(node);
+        const name = isClassInstance(type) && ClassType.isNumpyArray(type) ? ClassType.numpyDtypeName(type) : undefined;
+        return name !== undefined ? numpyToTorchDtype[name] : undefined;
     }
 
     isNumber(node: ExpressionNode): boolean {
@@ -891,7 +919,7 @@ class ShapeInference {
         }
         const type = this.context.getType(node);
         // An int, or a 0-d tensor (an element of a tensor of indices: `for i in ix`).
-        const isZeroDimTensor = isClassInstance(type) && ClassType.isTorchTensor(type) && type.priv.tensorShape === '';
+        const isZeroDimTensor = isClassInstance(type) && ClassType.isShapedArray(type) && type.priv.tensorShape === '';
         if (!isClassInstance(type) || (!ClassType.isBuiltIn(type, 'int') && !isZeroDimTensor)) {
             return undefined;
         }
@@ -950,13 +978,23 @@ class ShapeInference {
 
         if (reduceMethods.has(name)) {
             const keepdim = this.boolOf(
-                name === 'std' || name === 'var' ? args.keywords.get('keepdim') : getArg(args, 1, 'keepdim'),
+                name === 'std' || name === 'var'
+                    ? args.keywords.get('keepdim') ?? args.keywords.get('keepdims')
+                    : getArg(args, 1, 'keepdim', 'keepdims'),
                 false
             );
             return this.reduce(shape, getArg(args, 0, 'dim', 'axis'), keepdim);
         }
 
         switch (name) {
+            // x.norm(p, dim, keepdim), torch.linalg.vector_norm(x, ord, dim, keepdim): a reduction
+            // whose dim comes second.
+            case 'norm':
+            case 'vector_norm': {
+                const keepdim = this.boolOf(getArg(args, 2, 'keepdim'), false);
+                return this.reduce(shape, getArg(args, 1, 'dim'), keepdim);
+            }
+
             case 'unsqueeze': {
                 const axis = this.intOf(getArg(args, 0, 'dim'));
                 const index = axis === undefined ? undefined : normalizeAxis(axis, rank + 1);
@@ -1444,6 +1482,7 @@ function sameShape(shape1: Shape, shape2: Shape): boolean {
 
 // Methods that keep the tensor's shape (dtype, device and element-wise changes).
 const keepShapeMethods = new Set([
+    'astype',
     'abs',
     'acos',
     'asin',
@@ -1609,6 +1648,8 @@ const keepShapeFunctions = new Set([
 
 // torch.X(x, ...) and F.X(x, ...) that work like x.X(...).
 const methodLikeFunctions = new Set([
+    'norm',
+    'vector_norm',
     ...keepShapeMethods,
     ...broadcastMethods,
     ...reduceMethods,
@@ -1654,6 +1695,10 @@ const classLosses = new Set(['cross_entropy', 'nll_loss']);
 // operator or an attribute of a tensor. A call's result loses any shape it got some other way
 // (a generic function returns its argument's type, but not necessarily its shape).
 export function inferTensorShape(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
+    const joined = joinListShapes(node, resultType, context);
+    if (joined) {
+        return joined;
+    }
     if (node.nodeType === ParseNodeType.Call) {
         const signed = applySignatureAtCall(node, resultType, context);
         if (signed) {
@@ -1663,7 +1708,29 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
     if (node.nodeType === ParseNodeType.Call && returnsInferredType(node, context)) {
         return resultType;
     }
-    if (!isClassInstance(resultType) || !ClassType.isTorchTensor(resultType)) {
+    // A method of a container of shaped tensors gives its elements: acts.get(k), parts.pop().
+    if (node.nodeType === ParseNodeType.Call && node.d.leftExpr.nodeType === ParseNodeType.MemberAccess) {
+        const owner = context.getType(node.d.leftExpr.d.leftExpr);
+        if (
+            isClassInstance(owner) &&
+            !ClassType.isShapedArray(owner) &&
+            owner.priv.typeArgs?.some(
+                (arg) => isClassInstance(arg) && ClassType.isShapedArray(arg) && arg.priv.tensorShape !== undefined
+            )
+        ) {
+            return resultType;
+        }
+    }
+    // A method with no declared return type can come out as `Any | Tensor` (Tensor.norm): the
+    // tensor is what a shape is worked out for.
+    if (isUnion(resultType)) {
+        const arrays = resultType.priv.subtypes.filter((subtype) => isClassInstance(subtype) && ClassType.isShapedArray(subtype));
+        if (arrays.length === 1 && resultType.priv.subtypes.every((subtype) => subtype === arrays[0] || isAnyOrUnknown(subtype))) {
+            const shaped = inferTensorShape(node, arrays[0], context);
+            return isClassInstance(shaped) && shaped.priv.tensorShape !== undefined ? shaped : resultType;
+        }
+    }
+    if (!isClassInstance(resultType) || !ClassType.isShapedArray(resultType)) {
         return node.nodeType === ParseNodeType.Call ? removeTensorShapesInTuple(resultType) : resultType;
     }
     const inference = new ShapeInference(context);
@@ -1686,10 +1753,99 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
     } catch {
         dtype = undefined;
     }
-    if (dtype && isClassInstance(result)) {
+    if (dtype && isClassInstance(result) && ClassType.isTorchTensor(result)) {
         result = ClassType.cloneForTensorDtype(result, dtype.dtype);
     }
     return result;
+}
+
+// `parts += [x]` or `parts + [x]` on a list of shaped tensors: list.__iadd__ takes any tensor
+// (shapes never fail an assignment), so the result would keep the list's shape. Items of another
+// shape drop it, as an item of another class widens the element type.
+function joinListShapes(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    let right: ExpressionNode;
+    if (node.nodeType === ParseNodeType.AugmentedAssignment && node.d.operator === OperatorType.AddEqual) {
+        right = node.d.rightExpr;
+    } else if (node.nodeType === ParseNodeType.BinaryOperation && node.d.operator === OperatorType.Add) {
+        right = node.d.rightExpr;
+    } else {
+        return undefined;
+    }
+    let itemTypes: Type[] | undefined;
+    const getItemTypes = (): Type[] | undefined => {
+        const types: Type[] = [];
+        if (right.nodeType === ParseNodeType.List || right.nodeType === ParseNodeType.Tuple) {
+            for (const item of right.d.items) {
+                if (item.nodeType === ParseNodeType.Comprehension) {
+                    const expr = item.d.expr;
+                    if (!isExpressionNode(expr)) {
+                        return undefined;
+                    }
+                    types.push(context.getType(expr));
+                } else if (item.nodeType === ParseNodeType.Unpack) {
+                    return undefined;
+                } else {
+                    types.push(context.getType(item));
+                }
+            }
+            return types;
+        }
+        const rightType = context.getType(right);
+        if (isClassInstance(rightType) && isTupleClass(rightType) && rightType.priv.tupleTypeArgs) {
+            return rightType.priv.tupleTypeArgs.map((arg) => arg.type);
+        }
+        if (isClassInstance(rightType) && rightType.priv.typeArgs?.[0]) {
+            return [rightType.priv.typeArgs[0]];
+        }
+        return undefined;
+    };
+    // The shaped tensors among some types (the subtypes of a union too).
+    const shapedArrays = (types: Type[]) => {
+        const arrays: ClassType[] = [];
+        types.forEach((type) =>
+            mapSubtypes(type, (subtype) => {
+                if (isClassInstance(subtype) && ClassType.isShapedArray(subtype)) {
+                    arrays.push(subtype);
+                }
+                return subtype;
+            })
+        );
+        return arrays;
+    };
+
+    let changed = false;
+    const joined = mapSubtypes(resultType, (subtype) => {
+        if (!isClassInstance(subtype) || isTupleClass(subtype)) {
+            return subtype;
+        }
+        const typeArgs = subtype.priv.typeArgs;
+        const element = typeArgs?.[0];
+        if (!typeArgs || !element) {
+            return subtype;
+        }
+        const elementArrays = shapedArrays([element]).filter(
+            (array) => array.priv.tensorShape !== undefined || array.priv.tensorDtype !== undefined
+        );
+        if (elementArrays.length === 0) {
+            return subtype;
+        }
+        itemTypes ??= getItemTypes();
+        if (!itemTypes) {
+            return subtype;
+        }
+        const differs = shapedArrays(itemTypes).some((item) =>
+            elementArrays.some(
+                (array) =>
+                    item.priv.tensorShape !== array.priv.tensorShape || item.priv.tensorDtype !== array.priv.tensorDtype
+            )
+        );
+        if (!differs) {
+            return subtype;
+        }
+        changed = true;
+        return ClassType.specialize(subtype, [removeTensorShapes(element), ...typeArgs.slice(1)], subtype.priv.isTypeArgExplicit);
+    });
+    return changed ? joined : undefined;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1703,7 +1859,7 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
 // when the operation says nothing about it (an attribute: the type keeps what it has).
 type DtypeResult = { dtype: string | undefined } | undefined;
 
-const integralDtypes = new Set(['long', 'int', 'short', 'int8', 'uint8']);
+const integralDtypes = new Set(['long', 'int', 'short', 'int8', 'uint8', 'uint16', 'uint32', 'uint64']);
 
 // torch.<name> as a dtype: torch.bool, torch.long, torch.int64, torch.float.
 const torchDtypeNames: Record<string, string | undefined> = {
@@ -1727,6 +1883,24 @@ const torchDtypeNames: Record<string, string | undefined> = {
     complex128: 'cdouble',
     float: undefined,
     float32: undefined,
+};
+
+// A numpy dtype as torch names it.
+const numpyToTorchDtype: Record<string, string | undefined> = {
+    bool: 'bool',
+    int64: 'long',
+    int32: 'int',
+    int16: 'short',
+    int8: 'int8',
+    uint8: 'uint8',
+    uint16: 'uint16',
+    uint32: 'uint32',
+    uint64: 'uint64',
+    float16: 'half',
+    float32: undefined,
+    float64: 'double',
+    complex64: 'cfloat',
+    complex128: 'cdouble',
 };
 
 // Methods and functions whose result has their tensor's dtype.
@@ -1919,8 +2093,15 @@ function callDtype(node: CallNode, inference: ShapeInference): string | undefine
         const db = b ? inference.operandDtype(b) : undefined;
         return da !== undefined && db !== undefined ? promoteDtypes(da, db) : undefined;
     }
+    if (name === 'from_numpy') {
+        const array = getArg(args, 0, 'ndarray');
+        return array ? inference.numpyArrayDtype(array) : undefined;
+    }
     if (name === 'tensor' || name === 'as_tensor') {
         const data = getArg(args, 0, 'data');
+        if (data && inference.isNumpyArray(data)) {
+            return inference.numpyArrayDtype(data);
+        }
         return data ? inference.dataNodeDtype(data) : undefined;
     }
     if (name === 'arange') {
@@ -2400,7 +2581,7 @@ export function applySignatureToShapes(
         outputs.push(text);
     }
     if (outputs.length === 1) {
-        return isClassInstance(resultType) && ClassType.isTorchTensor(resultType)
+        return isClassInstance(resultType) && ClassType.isShapedArray(resultType)
             ? ClassType.cloneForTensorShape(resultType, outputs[0])
             : undefined;
     }
@@ -2592,8 +2773,16 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
     if (name === 'cat' || name === 'concat' || name === 'concatenate' || name === 'stack') {
         return inference.joinShapes(name === 'stack' ? 'stack' : 'cat', args);
     }
+    if (name === 'from_numpy') {
+        // The array's shape: torch.from_numpy(rows).
+        const array = getArg(args, 0, 'ndarray');
+        return array ? inference.shapeOf(array) : undefined;
+    }
     if (name === 'tensor' || name === 'as_tensor') {
         const data = getArg(args, 0, 'data');
+        if (data && inference.isNumpyArray(data)) {
+            return inference.shapeOf(data);
+        }
         return data ? inference.literalDataShape(data, undefined) : undefined;
     }
     if (name === 'where') {
@@ -2928,6 +3117,16 @@ export function getShapeMarkers(parseTree: ModuleNode, getType: (node: Expressio
                     : [tensorTextOf(type)];
             markers.push(markerFor(offset, texts));
         }
+        // `stack=torch.stack(parts),  # [?]`: the argument's shape.
+        if (node.nodeType === ParseNodeType.Argument && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
+            const offset = node.d.shapeComment.closeBracketOffset - 1;
+            const type = getType(node.d.valueExpr);
+            const texts =
+                type && isClassInstance(type) && isTupleClass(type) && type.priv.tupleTypeArgs
+                    ? type.priv.tupleTypeArgs.map((arg) => tensorTextOf(arg.type))
+                    : [tensorTextOf(type)];
+            markers.push(markerFor(offset, texts));
+        }
         if (node.nodeType === ParseNodeType.Assignment && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
             const targets: ExpressionNode[] = [];
             collectTargets(node.d.leftExpr, targets);
@@ -3046,7 +3245,7 @@ function elementShapes(type: Type | undefined, count: number): (TensorText | und
             ? args.map((arg) => shapeOf(arg.type))
             : undefined;
     }
-    if (ClassType.isTorchTensor(type)) {
+    if (ClassType.isShapedArray(type)) {
         const row = type.priv.tensorShape !== undefined ? getIteratedTensorShape(type.priv.tensorShape) : undefined;
         return Array(count).fill(row !== undefined ? { shape: row, dtype: type.priv.tensorDtype } : undefined);
     }
@@ -3091,7 +3290,7 @@ export function getReturnShapes(
         let shapes: (TensorText | undefined)[];
         if (isTupleClass(type) && type.priv.tupleTypeArgs && !type.priv.tupleTypeArgs.some((arg) => arg.isUnbounded)) {
             shapes = type.priv.tupleTypeArgs.map((arg) => tensorTextOf(arg.type));
-        } else if (ClassType.isTorchTensor(type)) {
+        } else if (ClassType.isShapedArray(type)) {
             shapes = [tensorTextOf(type)];
         } else {
             return undefined;
@@ -3197,6 +3396,12 @@ export function getRedundantShapeComments(
                 found.push(redundant);
             }
         }
+        if (node.nodeType === ParseNodeType.Argument) {
+            const redundant = getRedundantArgShapeComment(node, getType);
+            if (redundant) {
+                found.push(redundant);
+            }
+        }
         if (node.nodeType === ParseNodeType.Function) {
             const redundant = getRedundantReturnShape(node, getType);
             if (redundant) {
@@ -3207,6 +3412,41 @@ export function getRedundantShapeComments(
     };
     visit(parseTree);
     return found;
+}
+
+// An argument's type before its shape comment was applied (`stack=torch.stack(parts),  # [..]`),
+// which the redundant check compares the comment with.
+const unshapedArgTypes = new WeakMap<ArgumentNode, Type>();
+
+export function recordUnshapedArgType(node: ArgumentNode, type: Type) {
+    unshapedArgTypes.set(node, type);
+}
+
+// An argument's trailing shape comment the fork works out anyway.
+export function getRedundantArgShapeComment(
+    node: ArgumentNode,
+    getType: (node: ExpressionNode) => Type | undefined
+): RedundantShapeComment | undefined {
+    const comment = node.d.shapeComment;
+    if (
+        !comment ||
+        comment.signature ||
+        comment.each ||
+        comment.shapes ||
+        isShapeMarker(comment) ||
+        comment.commentStart === undefined ||
+        comment.commentEnd === undefined
+    ) {
+        return undefined;
+    }
+    // Evaluating the argument records its type from before the comment.
+    getType(node.d.valueExpr);
+    const unshaped = unshapedArgTypes.get(node);
+    const written = { shape: comment.shape, dtype: comment.dtype };
+    if (!unshaped || !writtenAgrees(written, tensorTextOf(unshaped))) {
+        return undefined;
+    }
+    return { start: comment.commentStart, end: comment.commentEnd, shape: writeTensorText(written) };
 }
 
 function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {

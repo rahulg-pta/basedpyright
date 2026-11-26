@@ -648,13 +648,13 @@ test('ModuleDict known entries carry over to later cells', async () => {
 //// core = nn.ModuleDict(dict(tau=nn.Linear(1, 2), act=nn.ReLU())).to("cpu")
 
 // @filename: test2.py
-//// reveal_type(core, expected_text="ModuleDict[{'tau': Linear, 'act': ReLU}]")
-//// reveal_type(core["act"], expected_text="ReLU")
+//// reveal_type(core, expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [..., 2], 'act': ReLU([...]) -> [...]}]")
+//// reveal_type(core["act"], expected_text="ReLU([...]) -> [...]")
 //// later = nn.ModuleDict({"x": nn.ReLU()})
 //// later["y"] = nn.ReLU()
 
 // @filename: test3.py
-//// reveal_type(core.eval()["tau"], expected_text="Linear")
+//// reveal_type(core.eval()["tau"], expected_text="Linear([..., 1]) -> [..., 2]")
 //// # A write in an earlier cell made it plain.
 //// reveal_type(later, expected_text="ModuleDict")
 //// core["tu"]
@@ -681,12 +681,12 @@ test('update() in an earlier cell merges into a dict or ModuleDict', async () =>
 // @filename: test3.py
 //// reveal_type(user, expected_text="dict[{'name': str, 'b': int, 'c': int}]")
 //// reveal_type(user["b"], expected_text="int")
-//// reveal_type(enc, expected_text="ModuleDict[{'out': Linear, 'film': Linear}]")
-//// reveal_type(enc["film"], expected_text="Linear")
+//// reveal_type(enc, expected_text="ModuleDict[{'out': Linear([..., 128]) -> [..., 8], 'film': Linear([..., 8]) -> [..., 256]}]")
+//// reveal_type(enc["film"], expected_text="Linear([..., 8]) -> [..., 256]")
 //// # A function defined in a later cell sees the keys too; a missing key isn't an error.
 //// def draw():
 ////     reveal_type(user, expected_text="dict[{'name': str, 'b': int, 'c': int}]")
-////     reveal_type(enc, expected_text="ModuleDict[{'out': Linear, 'film': Linear}]")
+////     reveal_type(enc, expected_text="ModuleDict[{'out': Linear([..., 128]) -> [..., 8], 'film': Linear([..., 8]) -> [..., 256]}]")
 ////     reveal_type(enc["missing"], expected_text="Module")
 ////     return enc["out"]
     `;

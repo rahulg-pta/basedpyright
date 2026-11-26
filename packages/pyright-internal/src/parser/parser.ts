@@ -4242,6 +4242,10 @@ export class Parser {
                 sawUnpackedKeywordArg = true;
             }
             argList.push(arg);
+            const argShapeComment = this._getLineEndShapeComment(arg.start + arg.length, /* allowComma */ true);
+            if (argShapeComment) {
+                arg.d.shapeComment = argShapeComment;
+            }
 
             if (!this._consumeTokenIfType(TokenType.Comma)) {
                 break;
