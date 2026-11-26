@@ -53,7 +53,9 @@ import {
     FunctionNode,
     MemberAccessNode,
     NameNode,
+    ParamCategory,
     ParseNodeType,
+    ShapeComment,
 } from '../parser/parseNodes';
 
 // The number of spaces to indent each parameter, after moving to a newline in tooltips.
@@ -72,6 +74,7 @@ export function getToolTipForType(
 ): string {
     // Support __call__ method for class instances to show the signature of the method
     if (type.category === TypeCategory.Class && isClassInstance(type) && typeNode) {
+        const instanceType = type;
         // An nn.Module shows the signature it's really called with (its forward), not
         // torch's Module.__call__, which is Callable[..., Any].
         const moduleSignature = evaluator.getTorchModuleCallSignature(typeNode, type);
@@ -84,6 +87,11 @@ export function getToolTipForType(
             const methodType = limitOverloadBasedOnCall(evaluator, callMethodResult.type, typeNode);
             if (methodType) {
                 type = methodType;
+            }
+            // A layer with a tensor signature shows what it takes: def lm_head(input: Tensor[..., E]).
+            const inputs = getTensorSignatureInputs(instanceType);
+            if (inputs && isFunction(type)) {
+                type = withParamShapes(type, inputs);
             }
         }
     }
@@ -939,6 +947,103 @@ export function limitOverloadBasedOnCall<T extends Type>(
     }
 
     return OverloadedType.create(callTypeResult.overloadsUsedForCall);
+}
+
+// The input shapes of a module's tensor signature (Linear([..., E]) -> [..., V] takes [..., E]);
+// a Sequential's are its first module's.
+function getTensorSignatureInputs(type: ClassType, depth = 0): string[] | undefined {
+    if (type.priv.tensorSignature !== undefined) {
+        return ShapeComment.parse(type.priv.tensorSignature)?.signature?.inputs;
+    }
+    const first = type.priv.torchSequentialModules?.[0];
+    if (depth < 8 && first && isClassInstance(first) && ClassType.isTorchSequential(type)) {
+        return getTensorSignatureInputs(first, depth + 1);
+    }
+    return undefined;
+}
+
+// The function with its tensor parameters given these shapes, in order.
+function withParamShapes(type: FunctionType, shapes: string[]): FunctionType {
+    let next = 0;
+    const parameterTypes = type.shared.parameters.map((param, index) => {
+        const paramType = FunctionType.getParamType(type, index);
+        if (
+            param.category === ParamCategory.Simple &&
+            next < shapes.length &&
+            isClassInstance(paramType) &&
+            ClassType.isTorchTensor(paramType)
+        ) {
+            return ClassType.cloneForTensorShape(paramType, shapes[next++]);
+        }
+        return paramType;
+    });
+    if (next === 0) {
+        return type;
+    }
+    const clone = TypeBase.cloneType(type);
+    clone.priv.specializedTypes = {
+        parameterTypes,
+        parameterDefaultTypes: type.priv.specializedTypes?.parameterDefaultTypes,
+        returnType: type.priv.specializedTypes?.returnType,
+    };
+    return clone;
+}
+
+// An nn.Module's hover: its class with what calling it does, `GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]`,
+// built-in layers and your own modules alike (forward's parameters, a layer's with its signature's input
+// shapes). In a call (`callNode`) the return is that call's result; outside one, what the module
+// declares (a layer's signature output, forward's return). A Sequential outside a call lists its
+// modules that way, one per line. Undefined for anything that isn't a module with a forward.
+export function getModuleHoverText(
+    evaluator: TypeEvaluator,
+    type: ClassType,
+    node: ExpressionNode,
+    callNode: CallNode | undefined,
+    depth = 0
+): string | undefined {
+    const modules = type.priv.torchSequentialModules;
+    if (!callNode && modules && ClassType.isTorchSequential(type) && depth < 8) {
+        const lines = modules.map((module) => {
+            const text = isClassInstance(module)
+                ? getModuleHoverText(evaluator, module, node, /* callNode */ undefined, depth + 1)
+                : undefined;
+            return `    ${(text ?? evaluator.printType(module)).replace(/\n/g, '\n    ')},`;
+        });
+        return `${type.shared.name}[\n${lines.join('\n')}\n]`;
+    }
+    const signature = evaluator.getTorchModuleCallSignature(node, type);
+    if (!signature || !isFunction(signature)) {
+        return undefined;
+    }
+    let fn: FunctionType = signature;
+    const inputs = getTensorSignatureInputs(type);
+    if (inputs) {
+        fn = withParamShapes(fn, inputs);
+    }
+    if (callNode) {
+        const resultType = evaluator.getType(callNode);
+        if (resultType && isClassInstance(resultType) && resultType.priv.tensorShape !== undefined) {
+            fn = withReturnType(fn, resultType);
+        }
+    } else if (type.priv.tensorSignature !== undefined) {
+        // A layer outside a call returns its signature's output: Tensor[..., V].
+        const outputs = ShapeComment.parse(type.priv.tensorSignature)?.signature?.outputs;
+        const returnType = fn.priv.specializedTypes?.returnType ?? fn.shared.declaredReturnType;
+        if (outputs?.length === 1 && returnType && isClassInstance(returnType) && ClassType.isTorchTensor(returnType)) {
+            fn = withReturnType(fn, ClassType.cloneForTensorShape(returnType, outputs[0]));
+        }
+    }
+    return `${type.priv.aliasName ?? type.shared.name}${evaluator.printType(fn)}`;
+}
+
+function withReturnType(type: FunctionType, returnType: Type): FunctionType {
+    const clone = TypeBase.cloneType(type);
+    clone.priv.specializedTypes = {
+        parameterTypes: type.shared.parameters.map((_, index) => FunctionType.getParamType(type, index)),
+        parameterDefaultTypes: type.priv.specializedTypes?.parameterDefaultTypes,
+        returnType,
+    };
+    return clone;
 }
 
 export function withCallResultShape(evaluator: TypeEvaluator, type: FunctionType, node: NameNode): FunctionType {

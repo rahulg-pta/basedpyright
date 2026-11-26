@@ -32,14 +32,29 @@
 // @filename: test.py
 //// import torch
 //// from torch import nn
-//// layer = nn.Linear(3, 4)
+//// [|/*marker4*/layer|] = nn.Linear(3, 4)
 //// mlp = nn.Sequential(nn.Linear(4, 16), nn.ReLU())
 //// [|/*marker1*/layer|](torch.Tensor())
 //// [|/*marker2*/mlp|](torch.Tensor())
+//// class Attn(nn.Module):
+////     def forward(self, x: torch.Tensor) -> torch.Tensor:
+////         # x: [B, T, E]
+////         return x
+//// class Block(nn.Module):
+////     def __init__(self) -> None:
+////         self.attn = Attn()
+////     def forward(self, x: torch.Tensor) -> torch.Tensor:
+////         # x: [B, T, E]
+////         return self.[|/*marker3*/attn|](x)
 
-// Calling a module shows its forward, not torch's Module.__call__ (Callable[..., Any]).
+// A module shows its class with what calling it does (its forward, not torch's Module.__call__,
+// which is Callable[..., Any]): `layer: Linear(input: ...) -> ...`.
 // A Sequential takes what its first module takes and returns what its modules give.
+// An attribute being called (self.attn(x)) shows its forward too, with the call's shapes.
+// A layer's parameter shows what its signature takes (Linear(3, 4) takes [..., 3]).
 helper.verifyHover('markdown', {
-    marker1: '```python\n(variable) def layer(input: Tensor) -> Tensor\n```',
-    marker2: '```python\n(variable) def mlp(input: Tensor) -> Tensor\n```',
+    marker1: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor\n```',
+    marker2: '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor\n```',
+    marker3: '```python\n(variable) attn: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
+    marker4: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```', // outside a call
 });

@@ -23,5 +23,5 @@ helper.verifyHover('markdown', {
     marker2: '```python\n(method) def gather(dim: int, index: Tensor) -> Tensor[C, B, T, 1]\n```',
     marker3: '```python\n(function) def exp(input: Tensor) -> Tensor[C, B, T, V]\n```',
     marker4: '```python\n(method) def sum(dim: int | None = None) -> Tensor[]\n```',
-    marker5: '```python\n(function) def randn(*size: int) -> Tensor\n```',
+    marker5: '```python\n(function) def randn(*size: int) -> Tensor[3]\n```', // from the sizes
 });

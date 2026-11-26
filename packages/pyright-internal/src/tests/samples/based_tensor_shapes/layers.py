@@ -109,3 +109,25 @@ def written_tuple(x: Tensor):
 
 reveal_type(written(torch.zeros(1)), expected_text="Tensor[N, M]")
 reveal_type(written_tuple(torch.zeros(1)), expected_text="tuple[Tensor[N], Tensor[M]]")
+
+
+# A union of modules (a factory picking one) keeps the shape their forwards agree on.
+class AttnA(nn.Module):
+    def forward(self, x: Tensor) -> Tensor:
+        # x: [B, T, E]
+        return x
+
+
+class AttnB(nn.Module):
+    def forward(self, x: Tensor) -> Tensor:
+        # x: [B, T, E]
+        return x.exp()
+
+
+def make(kind: str):
+    return AttnA() if kind == "a" else AttnB()
+
+
+def use(x: Tensor):
+    # x: [B, T, E]
+    reveal_type(make("a")(x), expected_text="Tensor[B, T, E]")

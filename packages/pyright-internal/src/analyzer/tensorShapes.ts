@@ -31,7 +31,7 @@ import {
 import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
-import { ClassType, FunctionType, OverloadedType, Type, isClass, isClassInstance, isFunction, isOverloaded } from './types';
+import { ClassType, FunctionType, OverloadedType, Type, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
 import { isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
@@ -1843,7 +1843,17 @@ export function applySignatureToShapes(
 // shapes are real: `return x.to(device), y.to(device)` gives tuple[Tensor[B, T], Tensor[B, T]].
 // A declared type with TypeVars (`-> T`) passes its argument's type through, not its shape.
 function returnsInferredType(node: CallNode, context: ShapeInferenceContext): boolean {
-    let calleeType = context.getType(node.d.leftExpr);
+    const calleeType = context.getType(node.d.leftExpr);
+    // A union of callees (`self.attn` from a factory: FlashAttention | TorchMHA) keeps the result
+    // when each of them would: the union of their results is the call's type.
+    if (isUnion(calleeType)) {
+        return calleeType.priv.subtypes.every((subtype) => returnsInferredTypeFor(node, subtype, context));
+    }
+    return returnsInferredTypeFor(node, calleeType, context);
+}
+
+function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInferenceContext): boolean {
+    let calleeType = type;
     // An nn.Sequential that remembers its modules passes the shapes through them.
     if (isClassInstance(calleeType) && ClassType.isTorchSequential(calleeType) && calleeType.priv.torchSequentialModules) {
         return true;

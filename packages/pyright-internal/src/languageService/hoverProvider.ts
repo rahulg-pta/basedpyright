@@ -67,6 +67,7 @@ import {
     getConstructorDocInfo,
     getConstructorTooltip,
     getDocumentationPartsForTypeAndDeclWithSource,
+    getModuleHoverText,
     getToolTipForType,
     withCallResultShape,
     getTypeForToolTip,
@@ -262,11 +263,22 @@ export function getVariableTypeText(
         }
     }
 
-    if (
-        type.category === TypeCategory.Function ||
-        type.category === TypeCategory.Overloaded ||
-        typeNode.parent?.nodeType === ParseNodeType.Call
-    ) {
+    // An nn.Module shows its class with what calling it does, in a call or not:
+    // `lm_head: Linear(input: Tensor[..., E]) -> Tensor[B, T, V]`.
+    if (isClassInstance(type)) {
+        const callNode = typeNode.nodeType === ParseNodeType.Name ? ParseTreeUtils.getCallForName(typeNode) : undefined;
+        const moduleText = getModuleHoverText(evaluator, type, typeNode, callNode);
+        if (moduleText) {
+            return `(${label}) ${name}: ${moduleText}`;
+        }
+    }
+
+    // Something called shows the call's signature: a name (`model(x)`) or an attribute
+    // (`self.attn(x)`: forward's signature, with its shapes).
+    const isCalled =
+        typeNode.parent?.nodeType === ParseNodeType.Call ||
+        (typeNode.nodeType === ParseNodeType.Name && !!ParseTreeUtils.getCallForName(typeNode));
+    if (type.category === TypeCategory.Function || type.category === TypeCategory.Overloaded || isCalled) {
         return getToolTipForType(
             type,
             label,
@@ -677,9 +689,19 @@ export class HoverProvider {
             }
 
             case DeclarationType.Param: {
-                // A parameter being called shows the call's signature, as a variable does:
-                // `model(x)` with `model: GPT` shows forward's, with its shapes.
-                if (node.parent?.nodeType === ParseNodeType.Call && node.parent.d.leftExpr === node) {
+                // A module parameter shows its class with what calling it does, in a call or not:
+                // `model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]`.
+                const paramType = this._getType(node);
+                const moduleText = isClassInstance(paramType)
+                    ? getModuleHoverText(this._evaluator, paramType, node, ParseTreeUtils.getCallForName(node))
+                    : undefined;
+                if (moduleText) {
+                    this._addResultsPart(parts, `(parameter) ${node.d.value}: ${moduleText}`, /* python */ true);
+                    this._addDocumentationPart(parts, node, resolvedDecl);
+                    break;
+                }
+                // A parameter being called shows the call's signature, as a variable does.
+                if (ParseTreeUtils.getCallForName(node)) {
                     const type = this._getType(node);
                     this._addResultsPart(
                         parts,
