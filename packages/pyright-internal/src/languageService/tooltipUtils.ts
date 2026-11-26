@@ -39,6 +39,8 @@ import {
     isClass,
     isClassInstance,
     isFunction,
+    isUnion,
+    UnionType,
     isFunctionOrOverloaded,
     isInstantiableClass,
     isModule,
@@ -996,11 +998,28 @@ function withParamShapes(type: FunctionType, shapes: string[]): FunctionType {
 // modules that way, one per line. Undefined for anything that isn't a module with a forward.
 export function getModuleHoverText(
     evaluator: TypeEvaluator,
-    type: ClassType,
+    type: Type,
     node: ExpressionNode,
     callNode: CallNode | undefined,
     depth = 0
 ): string | undefined {
+    if (isUnion(type)) {
+        return getModuleUnionHoverText(evaluator, type, node, callNode);
+    }
+    if (!isClassInstance(type)) {
+        return undefined;
+    }
+    // A ModuleList shows its module the same way, after its count: ModuleList[nh * Head(x: ...) -> ...].
+    const element = type.priv.torchModuleListElement;
+    if (element && ClassType.isTorchModuleList(type) && depth < 8) {
+        const text = getModuleHoverText(evaluator, element, node, /* callNode */ undefined, depth + 1);
+        if (!text) {
+            return undefined;
+        }
+        const length = type.priv.torchModuleListLength;
+        const inner = text.includes('\n') ? `(\n    ${text.replace(/\n/g, '\n    ')}\n)` : text;
+        return `${type.shared.name}[${length !== undefined ? `${length} * ` : ''}${inner}]`;
+    }
     const modules = type.priv.torchSequentialModules;
     if (!callNode && modules && ClassType.isTorchSequential(type) && depth < 8) {
         const lines = modules.map((module) => {
@@ -1011,6 +1030,64 @@ export function getModuleHoverText(
         });
         return `${type.shared.name}[\n${lines.join('\n')}\n]`;
     }
+    const fn = getModuleCallFunction(evaluator, type, node, callNode);
+    return fn ? `${type.priv.aliasName ?? type.shared.name}${evaluator.printType(fn)}` : undefined;
+}
+
+// A union of modules (a factory picking one): when their calls agree, one line,
+// `(FlashAttention | TorchMHA)(x: Tensor[B, T, E]) -> Tensor[B, T, E]`, without the parameter names
+// when those differ (then only a positional call works for all of them); otherwise one line per module.
+function getModuleUnionHoverText(
+    evaluator: TypeEvaluator,
+    type: UnionType,
+    node: ExpressionNode,
+    callNode: CallNode | undefined
+): string | undefined {
+    const members = type.priv.subtypes;
+    if (!members.every((member) => isClassInstance(member))) {
+        return undefined;
+    }
+    const fns = members.map((member) => getModuleCallFunction(evaluator, member as ClassType, node, callNode));
+    if (fns.some((fn) => !fn)) {
+        return undefined;
+    }
+    const names = members.map((member) => (member as ClassType).priv.aliasName ?? (member as ClassType).shared.name);
+    const full = fns.map((fn) => evaluator.printType(fn!));
+    if (full.every((text) => text === full[0])) {
+        return `(${names.join(' | ')})${full[0]}`;
+    }
+    const positional = fns.map((fn, index) => positionalSignatureText(evaluator, fn!, full[index]));
+    if (positional.every((text) => text === positional[0])) {
+        return `(${names.join(' | ')})${positional[0]}`;
+    }
+    return names.map((name, index) => `${name}${full[index]}`).join('\n    | ');
+}
+
+// A signature without its parameter names: (Tensor[B, T, E], int = ...) -> Tensor[B, T, E].
+function positionalSignatureText(evaluator: TypeEvaluator, fn: FunctionType, fullText: string): string {
+    const params = fn.shared.parameters.map((param, index) => {
+        // A bare `*` (keyword-only after it) or `/` (positional-only before it).
+        if (!param.name) {
+            return param.category === ParamCategory.ArgsList ? '*' : '/';
+        }
+        const prefix =
+            param.category === ParamCategory.ArgsList ? '*' : param.category === ParamCategory.KwargsDict ? '**' : '';
+        const text = prefix + evaluator.printType(FunctionType.getParamType(fn, index));
+        return param.defaultExpr ? `${text} = ...` : text;
+    });
+    const returnIndex = fullText.lastIndexOf(') -> ');
+    const returnText = returnIndex >= 0 ? fullText.slice(returnIndex + 5) : '';
+    return `(${params.join(', ')}) -> ${returnText}`;
+}
+
+// What calling a module does, as a function: its forward, a layer's tensor parameters with its
+// signature's input shapes, and the return of this call (`callNode`) or the declared one.
+function getModuleCallFunction(
+    evaluator: TypeEvaluator,
+    type: ClassType,
+    node: ExpressionNode,
+    callNode: CallNode | undefined
+): FunctionType | undefined {
     const signature = evaluator.getTorchModuleCallSignature(node, type);
     if (!signature || !isFunction(signature)) {
         return undefined;
@@ -1033,7 +1110,7 @@ export function getModuleHoverText(
             fn = withReturnType(fn, ClassType.cloneForTensorShape(returnType, outputs[0]));
         }
     }
-    return `${type.priv.aliasName ?? type.shared.name}${evaluator.printType(fn)}`;
+    return fn;
 }
 
 function withReturnType(type: FunctionType, returnType: Type): FunctionType {

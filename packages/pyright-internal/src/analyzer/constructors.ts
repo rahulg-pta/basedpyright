@@ -22,7 +22,7 @@ import { ConstraintTracker } from './constraintTracker';
 import { applyConstructorTransform, hasConstructorTransform } from './constructorTransform';
 import { applyFrozenDictEntries, isKnownEntriesClass } from './frozenDicts';
 import { applySimpleNamespaceEntries } from './simpleNamespaces';
-import { getTorchLayerSignature } from './tensorShapes';
+import { getListLengthText, getTorchLayerSignature } from './tensorShapes';
 import { Arg, CallResult, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import {
     ClassType,
@@ -321,6 +321,16 @@ export function validateConstructorArgs(
         )?.type;
         if (element && !isAnyOrUnknown(element) && !isNever(element)) {
             returnResult.returnType = ClassType.cloneForTorchModuleListElement(returnResult.returnType, element);
+            // And how many: ModuleList([Head() for _ in range(n_head)]) holds n_head.
+            const length = getListLengthText(argList[0].valueExpression, {
+                getType: (node) => evaluator.getTypeOfExpression(node).type,
+            });
+            if (length !== undefined) {
+                returnResult.returnType = ClassType.cloneForTorchModuleListLength(
+                    returnResult.returnType as ClassType,
+                    length
+                );
+            }
         }
     }
 

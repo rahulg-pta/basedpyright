@@ -41,6 +41,7 @@ import {
     isModule,
     isParamSpec,
     isTypeVar,
+    isUnion,
 } from '../analyzer/types';
 import { throwIfCancellationRequested } from '../common/cancellationUtils';
 import { SignatureDisplayType } from '../common/configOptions';
@@ -265,7 +266,7 @@ export function getVariableTypeText(
 
     // An nn.Module shows its class with what calling it does, in a call or not:
     // `lm_head: Linear(input: Tensor[..., E]) -> Tensor[B, T, V]`.
-    if (isClassInstance(type)) {
+    if (isClassInstance(type) || isUnion(type)) {
         const callNode = typeNode.nodeType === ParseNodeType.Name ? ParseTreeUtils.getCallForName(typeNode) : undefined;
         const moduleText = getModuleHoverText(evaluator, type, typeNode, callNode);
         if (moduleText) {
@@ -692,7 +693,8 @@ export class HoverProvider {
                 // A module parameter shows its class with what calling it does, in a call or not:
                 // `model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]`.
                 const paramType = this._getType(node);
-                const moduleText = isClassInstance(paramType)
+                const moduleText =
+                    isClassInstance(paramType) || isUnion(paramType)
                     ? getModuleHoverText(this._evaluator, paramType, node, ParseTreeUtils.getCallForName(node))
                     : undefined;
                 if (moduleText) {

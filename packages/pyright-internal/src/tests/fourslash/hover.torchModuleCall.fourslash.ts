@@ -4,7 +4,7 @@
 //// class Tensor: ...
 
 // @filename: torch/nn/__init__.pyi
-//// from .modules.container import Sequential as Sequential
+//// from .modules.container import ModuleList as ModuleList, Sequential as Sequential
 //// from .modules.module import Linear as Linear, Module as Module, ReLU as ReLU
 
 // @filename: torch/nn/modules/__init__.pyi
@@ -28,6 +28,10 @@
 //// class Sequential(Module):
 ////     def __init__(self, *args: Module) -> None: ...
 ////     def forward(self, input): ...
+//// from collections.abc import Iterable, Iterator
+//// class ModuleList(Module):
+////     def __init__(self, modules: Iterable[Module] | None = None) -> None: ...
+////     def __iter__(self) -> Iterator[Module]: ...
 
 // @filename: test.py
 //// import torch
@@ -46,6 +50,26 @@
 ////     def forward(self, x: torch.Tensor) -> torch.Tensor:
 ////         # x: [B, T, E]
 ////         return self.[|/*marker3*/attn|](x)
+//// class AttnB(nn.Module):
+////     def forward(self, x: torch.Tensor) -> torch.Tensor:
+////         # x: [B, T, E]
+////         return x
+//// class AttnC(nn.Module):
+////     def forward(self, h: torch.Tensor) -> torch.Tensor:
+////         # h: [B, T, E]
+////         return h
+//// class AttnD(nn.Module):
+////     def forward(self, x: torch.Tensor, mask: bool = False) -> torch.Tensor:
+////         # x: [B, T, E]
+////         return x
+//// def pick(kind: str):
+////     same = Attn() if kind == "a" else AttnB()
+////     renamed = Attn() if kind == "a" else AttnC()
+////     other = Attn() if kind == "a" else AttnD()
+////     return [|/*marker5*/same|], [|/*marker6*/renamed|], [|/*marker7*/other|]
+//// def stack(n: int):
+////     [|/*marker8*/heads|] = nn.ModuleList([Attn() for _ in range(n)])
+////     return heads
 
 // A module shows its class with what calling it does (its forward, not torch's Module.__call__,
 // which is Callable[..., Any]): `layer: Linear(input: ...) -> ...`.
@@ -57,4 +81,12 @@ helper.verifyHover('markdown', {
     marker2: '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor\n```',
     marker3: '```python\n(variable) attn: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
     marker4: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```', // outside a call
+    // A union of modules: one line when their calls agree (without the names when those differ),
+    // one line per module otherwise.
+    marker5: '```python\n(variable) same: (Attn | AttnB)(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
+    marker6: '```python\n(variable) renamed: (Attn | AttnC)(Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
+    marker7:
+        '```python\n(variable) other: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n    | AttnD(x: Tensor[B, T, E], mask: bool = False) -> Tensor[B, T, E]\n```',
+    // A ModuleList shows its count and its module's call.
+    marker8: '```python\n(variable) heads: ModuleList[n * Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]]\n```',
 });

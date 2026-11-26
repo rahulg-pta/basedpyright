@@ -9109,7 +9109,8 @@ export function createTypeEvaluator(
             const indexExpr = node.d.items[0].d.valueExpr;
             const indexType = getTypeOfExpression(indexExpr).type;
             if (indexExpr.nodeType === ParseNodeType.Slice) {
-                return { type: baseType };
+                // A slice keeps the module type, not the count.
+                return { type: ClassType.cloneForTorchModuleListLength(baseType, undefined) };
             }
             if (isClassInstance(indexType) && ClassType.isBuiltIn(indexType, 'int')) {
                 return { type: baseType.priv.torchModuleListElement };

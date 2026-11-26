@@ -71,7 +71,7 @@ class Model(nn.Module):
         self.mixed = nn.ModuleList([nn.Linear(4, 4), nn.ReLU()])
 
     def forward(self, x: torch.Tensor) -> None:
-        reveal_type(self.blocks, expected_text="ModuleList[Block]")
+        reveal_type(self.blocks, expected_text="ModuleList[3 * Block]")
         for block in self.blocks:
             assert_type(block(x), tuple[torch.Tensor, float])
         assert_type(self.blocks[0], Block)
@@ -106,7 +106,7 @@ def make_blocks(n: int) -> nn.ModuleList:
     return nn.ModuleList([Block() for _ in range(n)])
 
 
-reveal_type(make_blocks(2), expected_text="ModuleList[Block]")
+reveal_type(make_blocks(2), expected_text="ModuleList[n * Block]")
 
 
 # Bodies that build different ones, or none it can see, keep the declared type.

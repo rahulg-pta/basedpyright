@@ -300,6 +300,24 @@ export function getIteratedTensorShape(shape: string): string | undefined {
     return formatShape({ dims: parsed.dims.slice(1), sep: parsed.sep });
 }
 
+// How many items a list display or list comprehension makes, as a size: [a, b] is 2,
+// [f() for _ in range(n_head)] is n_head (or the legend's letter for it).
+export function getListLengthText(node: ExpressionNode, context: ShapeInferenceContext): string | undefined {
+    if (node.nodeType !== ParseNodeType.List && node.nodeType !== ParseNodeType.Tuple) {
+        return undefined;
+    }
+    const items = node.d.items;
+    const comprehension = items.length === 1 ? items[0] : undefined;
+    if (comprehension?.nodeType !== ParseNodeType.Comprehension) {
+        return items.some((item) => item.nodeType === ParseNodeType.Unpack) ? undefined : String(items.length);
+    }
+    const clauses = comprehension.d.forIfNodes;
+    if (clauses.length !== 1 || clauses[0].nodeType !== ParseNodeType.ComprehensionFor) {
+        return undefined;
+    }
+    return new ShapeInference(context).iterationCount(clauses[0].d.iterableExpr);
+}
+
 // The type with its tensors' shapes dropped: what a list, set or dict holds, since one
 // can later hold tensors of other shapes (`xs = [a]; xs.append(b)`). Tuples keep them.
 export function removeTensorShapes(type: Type): Type {
@@ -992,7 +1010,9 @@ class ShapeInference {
         // torch.stack([f(i) for i in ix]): one element shape, as many as ix has.
         const comprehension = seq.d.items.length === 1 ? seq.d.items[0] : undefined;
         if (comprehension?.nodeType === ParseNodeType.Comprehension) {
-            return name === 'stack' ? this.stackComprehension(comprehension, args) : undefined;
+            return name === 'stack'
+                ? this.stackComprehension(comprehension, args)
+                : this.catComprehension(comprehension, args, seq);
         }
         const shapes = seq.d.items.map((item) => this.shapeOf(item));
         if (shapes.length === 0 || shapes.some((shape) => !shape)) {
@@ -1029,6 +1049,30 @@ class ShapeInference {
         return { dims, sep: first.sep };
     }
 
+    // torch.cat([h(x) for h in heads], dim=-1): the elements' dim along the axis, times how many
+    // there are (nh heads of [B, T, hs] give [B, T, nh*hs], which the legend may name: E).
+    catComprehension(comprehension: ComprehensionNode, args: Args, node: ExpressionNode): Shape | undefined {
+        const clauses = comprehension.d.forIfNodes;
+        if (clauses.length !== 1 || clauses[0].nodeType !== ParseNodeType.ComprehensionFor) {
+            return undefined;
+        }
+        const count = this.iterationCount(clauses[0].d.iterableExpr);
+        const element = comprehension.d.expr;
+        if (count === undefined || !isExpressionNode(element)) {
+            return undefined;
+        }
+        const shape = this.shapeOf(element);
+        const axisArg = getArg(args, 1, 'dim', 'axis');
+        const axis = shape ? normalizeAxis(this.intOf(axisArg) ?? (axisArg ? NaN : 0), shape.dims.length) : undefined;
+        if (!shape || axis === undefined) {
+            return undefined;
+        }
+        const derived = derivedDims(node);
+        const dims = [...shape.dims];
+        dims[axis] = nameDerivedDim(multiplyDims([count, dims[axis]], derived), derived);
+        return { dims, sep: shape.sep };
+    }
+
     stackComprehension(comprehension: ComprehensionNode, args: Args): Shape | undefined {
         const clauses = comprehension.d.forIfNodes;
         if (clauses.length !== 1 || clauses[0].nodeType !== ParseNodeType.ComprehensionFor) {
@@ -1052,10 +1096,15 @@ class ShapeInference {
         return { dims, sep: shape.sep };
     }
 
-    // How many items iterating this gives: a tensor's first dim, range(n)'s n, range(a, b)'s b-a.
+    // How many items iterating this gives: a tensor's first dim, range(n)'s n, range(a, b)'s b-a, a
+    // ModuleList's count.
     iterationCount(node: ExpressionNode): string | undefined {
         if (this.isTensor(node)) {
             return this.shapeOf(node)?.dims[0];
+        }
+        const type = this.context.getType(node);
+        if (isClassInstance(type) && type.priv.torchModuleListLength !== undefined) {
+            return type.priv.torchModuleListLength;
         }
         if (node.nodeType !== ParseNodeType.Call || printExpression(node.d.leftExpr) !== 'range') {
             return undefined;
@@ -1495,6 +1544,7 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
 //         B  batch size
 //         T = block_size   context length
 //         E = n_embed      embedding size
+//         hs = head_size = E/nh   head size: a variable and a definition
 //
 // A size written with a variable of the legend prints as its letter, matched by the last name
 // (cfg.n_embed, self.n_embed and n_embed are all E): nn.Linear(cfg.n_embed, 4 * cfg.n_embed) is
@@ -1506,7 +1556,8 @@ export interface DimLegendEntry {
     // The variable the letter stands for: `E = n_embed`.
     name?: string;
 
-    // Or a size made of other letters: `hs = E/nh`. Shapes print E/nh as hs, and nh*hs is E.
+    // A size made of other letters: `hs = E/nh`, or after the variable, `hs = head_size = E/nh`.
+    // Shapes print E/nh as hs, and nh*hs is E.
     definition?: string;
 
     description: string;
@@ -1525,19 +1576,25 @@ export function getDimLegend(moduleNode: ModuleNode): DimLegendEntry[] {
     if (start >= 0) {
         let indent: number | undefined;
         for (const line of lines.slice(start + 1)) {
-            const match = line.match(/^(\s+)([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*([A-Za-z0-9_*/()+.-]+))?(?:[\s,:]+(.*))?$/);
+            const match = line.match(
+                /^(\s+)([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*([A-Za-z0-9_*/()+.-]+))?(?:\s*=\s*([A-Za-z0-9_*/()+.-]+))?(?:[\s,:]+(.*))?$/
+            );
             // The section ends at a blank line or a line that isn't indented like the first.
             if (!match || (indent !== undefined && match[1].length !== indent)) {
                 break;
             }
             indent ??= match[1].length;
-            const value = match[3];
-            const isName = value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+            // `hs = head_size = E/nh`: the variable, then the definition, as a chained assignment
+            // reads; either alone works too. The other order (`hs = E/nh = head_size`) isn't Python
+            // and gives nothing.
+            const first = match[3];
+            const second = match[4];
+            const isName = first !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(first);
             entries.push({
                 letter: match[2],
-                name: isName ? value : undefined,
-                definition: value !== undefined && !isName ? value : undefined,
-                description: (match[4] ?? '').trim(),
+                name: isName ? first : undefined,
+                definition: isName ? second : second === undefined ? first : undefined,
+                description: (match[5] ?? '').trim(),
             });
         }
     }
@@ -2130,12 +2187,23 @@ function parsePatternSide(text: string): PatternItem[] | undefined {
 // The dim size divided by the product of the given sizes: factors cancel ([3*E] / 3 is E), or it's
 // written as a division (E/nh).
 function divideDim(dim: string, divisors: string[]): string {
-    const rest = remainingDim([dim], divisors);
-    if (rest !== undefined) {
-        return rest;
+    // Cancel the factors both have (3*E over 3 and nh leaves E over nh), then divide by the rest.
+    const left = dimFactors(dim);
+    const rest: string[] = [];
+    for (const divisor of divisors.flatMap(dimFactors)) {
+        const index = left.findIndex((factor) => sameDim(factor, divisor));
+        if (index >= 0) {
+            left.splice(index, 1);
+        } else {
+            rest.push(divisor);
+        }
+    }
+    const numerator = productDim(left);
+    if (rest.length === 0) {
+        return numerator;
     }
     const wrap = (text: string) => (/^[A-Za-z0-9_.]+$/.test(text) ? text : `(${text})`);
-    return `${wrap(dim)}/${wrap(productDim(divisors))}`;
+    return `${wrap(numerator)}/${wrap(productDim(rest))}`;
 }
 
 // A product of sizes with divisions cancelled: nh and E/nh is E (and nh and hs, with hs = E/nh).

@@ -887,6 +887,11 @@ export interface ClassDetailsPriv {
     // this rather than Module. Part of the type's identity, like known entries.
     torchModuleListElement?: Type | undefined;
 
+    // How many modules that ModuleList was built with, as a size: `n_head` (or the legend's `nh`)
+    // for ModuleList([Head() for _ in range(n_head)]), `2` for a written list of two. Prints as
+    // ModuleList[nh * Head]; torch.cat over it counts its modules. Part of the type's identity.
+    torchModuleListLength?: string | undefined;
+
     // A torch.Tensor (or subclass) instance's shape, from a shape comment
     // (`x = f()  # [B T]`, see ShapeComment): the text inside the brackets, as written.
     // Display only: it prints as Tensor[B T] and is part of the type's identity, but
@@ -1160,6 +1165,12 @@ export namespace ClassType {
         return newClassType;
     }
 
+    export function cloneForTorchModuleListLength(classType: ClassType, length: string | undefined): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.torchModuleListLength = length;
+        return newClassType;
+    }
+
     export function cloneForAxesArray(classType: ClassType, element: Type, ndim: number): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.axesArray = { element, ndim };
@@ -1226,6 +1237,9 @@ export namespace ClassType {
             ) {
                 return false;
             }
+        }
+        if (type1.priv.torchModuleListLength !== type2.priv.torchModuleListLength) {
+            return false;
         }
         const element1 = type1.priv.torchModuleListElement;
         const element2 = type2.priv.torchModuleListElement;

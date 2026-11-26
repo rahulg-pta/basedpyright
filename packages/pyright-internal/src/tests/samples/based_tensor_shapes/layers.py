@@ -6,7 +6,7 @@ dims:
     E = n_embed      embedding size
     V = vocab_size   tokens in the vocabulary
     nh = n_head      attention heads
-    hs = E/nh        head size
+    hs = head_size = E/nh   head size: a variable and a definition
 """
 
 import torch
@@ -131,3 +131,35 @@ def make(kind: str):
 def use(x: Tensor):
     # x: [B, T, E]
     reveal_type(make("a")(x), expected_text="Tensor[B, T, E]")
+
+
+# One pattern splitting three and the heads: 3*E over three=3 and nh leaves E/nh, which is hs.
+def split_heads(qkv: Tensor, n_head: int):
+    # qkv: [B, T, 3*E]
+    q, k, v = rearrange(qkv, "b t (three nh hs) -> three b nh t hs", three=3, nh=n_head)
+    reveal_type(q, expected_text="Tensor[B, nh, T, hs]")
+    reveal_type(rearrange(q, "b nh t hs -> b t (nh hs)"), expected_text="Tensor[B, T, E]")
+
+
+# The variable of a defined letter prints as the letter too: head_size is hs.
+def head(n_embed: int, head_size: int, x: Tensor):
+    # x: [B, T, E]
+    reveal_type(nn.Linear(n_embed, head_size)(x), expected_text="Tensor[B, T, hs]")
+
+
+# A ModuleList remembers how many modules it was built with; torch.cat over them counts them.
+class Heads(nn.Module):
+    def __init__(self, n_embed: int, n_head: int):
+        super().__init__()
+        head_size = n_embed // n_head
+        self.heads = nn.ModuleList([nn.Linear(n_embed, head_size) for _ in range(n_head)])
+        reveal_type(self.heads, expected_text="ModuleList[nh * Linear([..., E]) -> [..., hs]]")
+        reveal_type(nn.ModuleList([nn.ReLU(), nn.ReLU()]), expected_text="ModuleList[2 * ReLU([...]) -> [...]]")
+        reveal_type(self.heads[1:], expected_text="ModuleList[Linear([..., E]) -> [..., hs]]")  # a slice: no count
+
+    def forward(self, x: Tensor) -> Tensor:
+        # x: [B, T, E]
+        return torch.cat([h(x) for h in self.heads], dim=-1)
+
+
+reveal_type(Heads(4, 2)(torch.zeros(1)), expected_text="Tensor[B, T, E]")  # nh*hs is E

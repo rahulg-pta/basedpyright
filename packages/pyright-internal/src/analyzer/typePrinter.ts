@@ -31,6 +31,7 @@ import {
     isTypeSame,
     isTypeVar,
     isTypeVarTuple,
+    isUnion,
     isUnknown,
     isUnpacked,
     maxTypeRecursionCount,
@@ -1185,6 +1186,12 @@ function printObjectTypeForClassInternal(
             recursionCount,
             importTracker
         );
+        // With a known count: ModuleList[nh * Head], ModuleList[3 * (Linear | ReLU)].
+        const length = type.priv.torchModuleListLength;
+        if (length !== undefined) {
+            const counted = isUnion(type.priv.torchModuleListElement) ? `(${elementText})` : elementText;
+            return `${objName}[${length} * ${counted}]`;
+        }
         return `${objName}[${elementText}]`;
     }
 
