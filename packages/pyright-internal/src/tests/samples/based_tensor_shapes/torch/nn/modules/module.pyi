@@ -2,11 +2,13 @@
 from collections.abc import Callable
 from typing import Any
 
+from torch import Tensor
+
 class Module:
     forward: Callable[..., Any]
     __call__: Callable[..., Any]
-
-from torch import Tensor
+    def register_buffer(self, name: str, tensor: Tensor | None, persistent: bool = True) -> None: ...
+    def __getattr__(self, name: str) -> Tensor | Module: ...
 
 # Layers whose call shapes follow from their arguments (see getTorchLayerSignature).
 class Linear(Module):

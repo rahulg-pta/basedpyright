@@ -163,3 +163,29 @@ class Heads(nn.Module):
 
 
 reveal_type(Heads(4, 2)(torch.zeros(1)), expected_text="Tensor[B, T, E]")  # nh*hs is E
+
+
+# A registered buffer is the tensor it was registered with, in the class and its subclasses,
+# where Module.__getattr__ gives `Tensor | Module`. x[:T] of a T dim is all of it.
+class Masked(nn.Module):
+    def __init__(self, block_size: int, n_embed: int):
+        super().__init__()
+        self.register_buffer("tril", torch.tril(torch.ones(block_size, block_size)), persistent=False)
+        self.register_buffer(name="pos", tensor=torch.zeros(block_size, n_embed))
+        self.register_buffer("unset", None)
+
+    def forward(self, x: Tensor, T: int) -> Tensor:
+        # x: [B, T, E]
+        reveal_type(self.tril, expected_text="Tensor[T, T]")
+        reveal_type(self.tril[:T, :T], expected_text="Tensor[T, T]")
+        reveal_type(self.pos, expected_text="Tensor[T, E]")
+        reveal_type(self.unset, expected_text="Tensor | Module")
+        return x
+
+
+class MaskedChild(Masked):
+    def f(self):
+        reveal_type(self.tril, expected_text="Tensor[T, T]")
+
+
+reveal_type(Masked(8, 4).pos, expected_text="Tensor[T, E]")

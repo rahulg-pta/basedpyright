@@ -425,6 +425,7 @@ import {
     getParamShapeFromDocstring,
     getReturnShapeFromDocstring,
     getShapeCommentForTarget,
+    getRegisteredBuffer,
     inferTensorShape,
     applySignatureToShapes,
     isShapeMarker,
@@ -7177,6 +7178,26 @@ export function createTypeEvaluator(
             // No attribute of that name was found. If this is a member access
             // through an object, see if there's an attribute access override
             // method ("__getattr__", etc.).
+            // A buffer an nn.Module registered (`self.register_buffer("tril", t)`) is that
+            // tensor, where Module.__getattr__ would give `Tensor | Module`.
+            if (usage.method === 'get' && isAccessedThroughObject) {
+                const bufferExpr = getRegisteredBuffer(classType, memberName);
+                if (bufferExpr) {
+                    const bufferResult = getTypeOfExpression(bufferExpr);
+                    if (!isNoneInstance(bufferResult.type) && !isAnyOrUnknown(bufferResult.type)) {
+                        return {
+                            symbol: undefined,
+                            type: bufferResult.type,
+                            isTypeIncomplete: !!bufferResult.isIncomplete,
+                            isDescriptorError: false,
+                            isClassMember: false,
+                            isClassVar: false,
+                            isAsymmetricAccessor: false,
+                        };
+                    }
+                }
+            }
+
             if ((flags & MemberAccessFlags.SkipAttributeAccessOverride) === 0 && errorNode) {
                 const generalAttrType = applyAttributeAccessOverride(errorNode, classType, usage, memberName, selfType);
                 if (generalAttrType) {

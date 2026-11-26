@@ -15,6 +15,7 @@ import {
     ArgumentNode,
     AssignmentNode,
     CallNode,
+    ClassNode,
     ComprehensionNode,
     ExpressionNode,
     FunctionNode,
@@ -1186,8 +1187,9 @@ class ShapeInference {
                 return atMost(dim);
             }
             if (!startValue) {
+                // x[:T] of a T dim is all of it: tril[:T, :T] of a [T, T] buffer is [T, T].
                 const end = this.sizeText(endValue);
-                return end === undefined ? undefined : atMost(end);
+                return end === undefined ? undefined : sameDim(end, dim) ? dim : atMost(end);
             }
             // The length is end - start, worked out: x[i : i + n + 1] is ≤(n+1), x[i:n] is ≤(n-i).
             const start = this.sizeText(startValue);
@@ -1694,6 +1696,87 @@ function definingClass(classType: ClassType, member: string): ClassType | undefi
 
 function isTorchNnClass(classType: ClassType): boolean {
     return classType.shared.fullName.startsWith('torch.nn.');
+}
+
+// ---------------------------------------------------------------------------------------
+// Buffers: `self.register_buffer("tril", torch.tril(torch.ones(block_size, block_size)))` in a
+// method of an nn.Module subclass makes `self.tril` that tensor (Tensor[T, T]), where torch's
+// stubs only give Module.__getattr__'s `Tensor | Module`. Found in the class and its bases.
+
+const bufferCache = new WeakMap<ClassNode, Map<string, ExpressionNode>>();
+
+export function getRegisteredBuffer(classType: ClassType, memberName: string): ExpressionNode | undefined {
+    if (!classType.shared.mro.some((mroClass) => isClass(mroClass) && mroClass.shared.fullName === 'torch.nn.modules.module.Module')) {
+        return undefined;
+    }
+    for (const mroClass of classType.shared.mro) {
+        if (!isClass(mroClass) || isTorchNnClass(mroClass)) {
+            continue;
+        }
+        const classNode = mroClass.shared.declaration?.node;
+        if (classNode?.nodeType !== ParseNodeType.Class) {
+            continue;
+        }
+        const buffer = classBuffers(classNode).get(memberName);
+        if (buffer) {
+            return buffer;
+        }
+    }
+    return undefined;
+}
+
+function classBuffers(classNode: ClassNode): Map<string, ExpressionNode> {
+    let buffers = bufferCache.get(classNode);
+    if (buffers) {
+        return buffers;
+    }
+    buffers = new Map();
+    for (const statement of classNode.d.suite.d.statements) {
+        const method = statement;
+        if (method.nodeType !== ParseNodeType.Function) {
+            continue;
+        }
+        const selfName = method.d.params[0]?.d.name?.d.value;
+        if (selfName) {
+            collectBuffers(method.d.suite, selfName, buffers);
+        }
+    }
+    bufferCache.set(classNode, buffers);
+    return buffers;
+}
+
+function collectBuffers(node: ParseNode, selfName: string, buffers: Map<string, ExpressionNode>) {
+    // Nested functions and classes have their own `self`.
+    if (node.nodeType === ParseNodeType.Function || node.nodeType === ParseNodeType.Class || node.nodeType === ParseNodeType.Lambda) {
+        return;
+    }
+    if (node.nodeType === ParseNodeType.Call) {
+        const callee = node.d.leftExpr;
+        if (
+            callee.nodeType === ParseNodeType.MemberAccess &&
+            callee.d.member.d.value === 'register_buffer' &&
+            callee.d.leftExpr.nodeType === ParseNodeType.Name &&
+            callee.d.leftExpr.d.value === selfName
+        ) {
+            const args = getArgs(node.d.args);
+            const nameArg = args && getArg(args, 0, 'name');
+            const tensorArg = args && getArg(args, 1, 'tensor');
+            if (
+                nameArg?.nodeType === ParseNodeType.StringList &&
+                nameArg.d.strings.length === 1 &&
+                nameArg.d.strings[0].nodeType === ParseNodeType.String &&
+                tensorArg &&
+                !buffers.has(nameArg.d.strings[0].d.value)
+            ) {
+                buffers.set(nameArg.d.strings[0].d.value, tensorArg);
+            }
+        }
+    }
+    for (const child of getChildNodes(node)) {
+        if (child) {
+            collectBuffers(child, selfName, buffers);
+        }
+    }
 }
 
 export interface LayerArg {
