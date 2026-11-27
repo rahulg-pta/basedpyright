@@ -141,7 +141,7 @@ reveal_type(s, expected_text="Tensor")
 def batch_doc(d: Tensor) -> tuple[Tensor, Tensor]:
     """
     d: [N]
-    out: x, y [B, T]
+    out: x, y each [B, T]
     """
     return d[None], d[None]
 
@@ -182,20 +182,20 @@ class Block:
         return x
 
 
-# Tuple targets: one shape for every name, or one per name (nested tuples flattened); both
+# Tuple targets: `each` shape for every name, or one per name (nested tuples flattened); both
 # also reach names unpacked from a generator or a list. A count that doesn't match gives nothing.
 p1, p2 = rows, q  # [B, 1], [B, 2]
 reveal_type(p1, expected_text="Tensor[B, 1]")
 reveal_type(p2, expected_text="Tensor[B, 2]")
 r1, (r2, r3) = rows, (q, q)  # [R], [S], [T]
 reveal_type(r3, expected_text="Tensor[T]")
-g1, g2, g3 = (t * 2 for t in logits)  # [B, nh, T, hs]
+g1, g2, g3 = (t * 2 for t in logits)  # each [B, nh, T, hs]
 reveal_type(g2, expected_text="Tensor[B, nh, T, hs]")
 m1, m2 = list(logits)  # [M], [N]
 reveal_type(m2, expected_text="Tensor[N]")
 c1, c2 = rows, q  # [A], [B], [C]
 reveal_type(c1, expected_text="Tensor[B, T+1]")
-b1, b2 = rows, rows  # [B, T]
+b1, b2 = rows, rows  # each [B, T]
 reveal_type(b1, expected_text="Tensor[B, T]")  # one shape for both; the comment wins
 
 

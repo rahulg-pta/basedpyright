@@ -8,9 +8,9 @@ spaced = logits.exp()  # [B T V]
 last = logits[:, -1]  # [B, V]
 wrong = logits.sum(-1)  # [B, T, V]
 unknown = logits[logits > 0]  # [K]
-pair_a, pair_b = logits[0], logits[1]  # [T, V]
+pair_a, pair_b = logits[0], logits[1]  # each [T, V]
 pos_a, pos_b = logits, logits[0]  # [B, T, V], [T, V]
-gen_a, gen_b = (t for t in logits[:2])  # [T, V]
+gen_a, gen_b = (t for t in logits[:2])  # each [T, V]
 marker = logits.exp()  # [?]
 
 

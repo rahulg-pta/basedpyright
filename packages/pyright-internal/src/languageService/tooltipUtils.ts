@@ -1152,6 +1152,26 @@ export function withCallResultShape(evaluator: TypeEvaluator, type: FunctionType
 export function getTypeForToolTip(evaluator: TypeEvaluator, node: ExpressionNode) {
     // It does common work necessary for hover for a type we got
     // from raw type evaluator.
-    const type = evaluator.getType(node) ?? UnknownType.create();
+    let type = evaluator.getType(node) ?? UnknownType.create();
+    // The member of `W.T`, `x.grad`: the tensor the access gives, with the shape worked out for
+    // it, in place of the attribute's declared `Tensor`.
+    const parent = node.parent;
+    if (
+        node.nodeType === ParseNodeType.Name &&
+        parent?.nodeType === ParseNodeType.MemberAccess &&
+        parent.d.member === node &&
+        isClassInstance(type) &&
+        ClassType.isShapedArray(type)
+    ) {
+        const accessType = evaluator.getType(parent);
+        if (
+            accessType &&
+            isClassInstance(accessType) &&
+            ClassType.isShapedArray(accessType) &&
+            (accessType.priv.tensorShape !== undefined || accessType.priv.tensorDtype !== undefined)
+        ) {
+            type = accessType;
+        }
+    }
     return limitOverloadBasedOnCall(evaluator, type, node);
 }

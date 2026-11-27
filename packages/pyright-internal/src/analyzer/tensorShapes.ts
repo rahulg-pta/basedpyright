@@ -52,37 +52,42 @@ export interface ShapeCommentOptions {
     getBuiltinType?: (name: string) => Type | undefined;
 }
 
-// Puts a comment's specs on a type. With a tuple target (`x, y = ...`), or several values
-// (a returned tuple, `out: x, y ...`), one spec goes to every name or element, and several go
-// one per name, left to right (nested tuples flattened; a count that doesn't match leaves it
-// alone). A single name takes one spec: `[B, T]` its tensors, `[[B, T]]` a list's elements,
-// `{str: [B, T]}` a dict's values, `([B], [T])` a tuple's elements.
+// Puts a comment's specs on a type. Several specs go one per element of a tuple, left to
+// right: the names of a tuple target (`x, y = ...`, nested tuples flattened; a count that
+// doesn't match leaves it alone), else the elements of a tuple value (a returned tuple, an
+// `out:` line). `each` gives its one spec to every name or element. One spec without `each`
+// is the value's: `[B, T]` its tensors, `[[B, T]]` a list's elements, `{str: [B, T]}` a dict's
+// values; it never spreads over a tuple.
 export function applyShapeComment(
     type: Type,
     comment: ShapeComment,
     target?: ExpressionNode,
     options?: ShapeCommentOptions
 ): Type {
+    const specs = comment.specs;
+    const tupleTarget = target ? unwrapTarget(target) : undefined;
+    const isTupleTarget =
+        !!tupleTarget && (tupleTarget.nodeType === ParseNodeType.Tuple || tupleTarget.nodeType === ParseNodeType.List);
+    if (comment.each) {
+        return isTupleTarget
+            ? applySpecsByTarget(type, specs, tupleTarget!, { index: 0 }, options) ?? type
+            : applySpecsToElements(type, specs, options) ?? type;
+    }
     if (comment.signature) {
         return applyTensorSignature(type, comment.shape);
     }
-    const specs = comment.specs;
-    const tupleTarget = target ? unwrapTarget(target) : undefined;
-    if (tupleTarget && (tupleTarget.nodeType === ParseNodeType.Tuple || tupleTarget.nodeType === ParseNodeType.List)) {
-        if (specs.length > 1) {
-            const targets: ExpressionNode[] = [];
-            collectTargets(tupleTarget, targets);
-            if (targets.length !== specs.length) {
-                return type;
-            }
+    if (isTupleTarget) {
+        const targets: ExpressionNode[] = [];
+        collectTargets(tupleTarget!, targets);
+        if (targets.length !== specs.length) {
+            return type;
         }
-        const next = { index: 0 };
-        return applySpecsByTarget(type, specs, tupleTarget, next, options) ?? type;
+        return applySpecsByTarget(type, specs, tupleTarget!, { index: 0 }, options) ?? type;
     }
-    if (!target && (specs.length > 1 || comment.multi)) {
+    if (specs.length > 1) {
         return applySpecsToElements(type, specs, options) ?? type;
     }
-    return specs.length === 1 ? applySpec(type, specs[0], options) : type;
+    return applySpec(type, specs[0], options);
 }
 
 function unwrapTarget(target: ExpressionNode): ExpressionNode {
@@ -179,12 +184,6 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
                     return subtype;
                 }
                 const args = subtype.priv.tupleTypeArgs;
-                if (spec.repeated) {
-                    return specializeTupleClass(
-                        subtype,
-                        args.map((arg) => ({ ...arg, type: applySpec(arg.type, spec.items[0], options) }))
-                    );
-                }
                 if (args.some((arg) => arg.isUnbounded) || args.length !== spec.items.length) {
                     return subtype;
                 }
@@ -235,7 +234,7 @@ function applySpecsByTarget(
 }
 
 // Specs on the elements of a tuple value (`return x, y  # [B, T+1], [B, T]`, an `out:` line):
-// one for all, or one per element.
+// one for all (`each`), or one per element.
 function applySpecsToElements(type: Type, specs: ShapeSpec[], options: ShapeCommentOptions | undefined): Type | undefined {
     return mapSubtypes(type, (subtype) => {
         if (!isClassInstance(subtype) || !isTupleClass(subtype) || !subtype.priv.tupleTypeArgs) {
@@ -285,8 +284,8 @@ function applyTensorSignature(type: Type, signature: string): Type {
 
 // The shape comment of the statement a variable's name belongs to: the name is the
 // target of an assignment (`x = ...  # [B]`, `x: Tensor = ...  # [B]`) or a variable
-// annotation (`x: Tensor  # [B]`). A name inside a tuple target takes an `each` comment,
-// or its own shape of a `[..], [..]` comment (by its place among the target's names, nested
+// annotation (`x: Tensor  # [B]`). A name inside a tuple target takes an `each` comment's
+// spec, or its own spec of a `[..], [..]` comment (by its place among the target's names, nested
 // tuples flattened); the caller gets a plain comment for the one name.
 export function getShapeCommentForTarget(nameNode: ParseNode): ShapeComment | undefined {
     let node: ParseNode = nameNode;
@@ -323,13 +322,13 @@ function pickComment(comment: ShapeComment, target: ExpressionNode, leaf: ParseN
         return undefined;
     }
     if (!leaf) {
-        return comment.specs.length === 1 ? comment : undefined;
+        return comment;
+    }
+    if (comment.each) {
+        return commentForSpec(comment, comment.specs[0]);
     }
     if (comment.signature) {
         return undefined;
-    }
-    if (comment.specs.length === 1) {
-        return comment;
     }
     const targets: ExpressionNode[] = [];
     collectTargets(target, targets);
@@ -346,13 +345,14 @@ function commentForSpec(comment: ShapeComment, spec: ShapeSpec): ShapeComment {
         specs: [spec],
         shape: spec.kind === 'tensor' ? spec.shape : ShapeComment.write(spec),
         dtype: spec.kind === 'tensor' ? spec.dtype : undefined,
-        multi: undefined,
+        each: undefined,
+        ...(spec.kind === 'signature' ? { signature: { inputs: spec.inputs, outputs: spec.outputs } } : {}),
     };
 }
 
 // A function's return shape from its docstring: a line `out: [B, T]`, with the tuple forms
-// `out: x, y [B, T]` (one shape for both), `out: x, y [B, T+1], [B, T]` and `out: ([B], [T])`
-// (names before the shapes are for the reader). `returns:` and `return:` work too.
+// `out: x, y each [B, T]` (one shape for both), `out: x, y [B, T+1], [B, T]` (names before the
+// shapes are for the reader). `returns:` and `return:` work too.
 const returnShapeCache = new WeakMap<FunctionNode, ShapeComment | null>();
 const returnLineRegEx = /^\s*(?:out|returns?)\s*:(.*)$/;
 
@@ -377,9 +377,7 @@ export function getReturnShapeFromDocstring(functionNode: FunctionNode): ShapeCo
         const parsed = ShapeComment.parse(match[1].slice(start));
         if (parsed && parsed.shape !== '?') {
             const { closeIndex, length, ...comment } = parsed;
-            // Names before the spec (`out: x, y [B, T]`): several values, one spec for all.
-            const names = match[1].slice(0, start).split(',').filter((name) => name.trim() !== '');
-            result = { ...comment, closeBracketOffset: -1, ...(names.length > 1 ? { multi: true } : {}) };
+            result = { ...comment, closeBracketOffset: -1 };
             break;
         }
     }
@@ -1050,7 +1048,62 @@ class ShapeInference {
         if (!isClassInstance(type) || (!ClassType.isBuiltIn(type, 'int') && !isZeroDimTensor)) {
             return undefined;
         }
-        return dimExpressionText(node);
+        // len(W), W.shape[0], W.size(0) read a dim of a shaped tensor: that dim (V), also inside
+        // arithmetic (len(d) - 4 is N-4).
+        const whole = this.dimReadBy(node);
+        if (whole !== undefined) {
+            return whole;
+        }
+        const reads: { text: string; dim: string }[] = [];
+        const visit = (child: ParseNode) => {
+            const dim = isExpressionNode(child) ? this.dimReadBy(child) : undefined;
+            if (dim !== undefined) {
+                const simple = /^[A-Za-z0-9_.≤]*$/.test(dim);
+                reads.push({ text: printExpression(child as ExpressionNode).replace(/\s+/g, ''), dim: simple ? dim : `(${dim})` });
+                return;
+            }
+            getChildNodes(child).forEach((grandchild) => grandchild && visit(grandchild));
+        };
+        visit(node);
+        return dimExpressionText(node, reads);
+    }
+
+    // The dim of a shaped tensor that len(x), x.shape[i] or x.size(i) reads.
+    dimReadBy(node: ExpressionNode): string | undefined {
+        let tensor: ExpressionNode | undefined;
+        let index: number | undefined;
+        if (node.nodeType === ParseNodeType.Call && node.d.args.length === 1 && !node.d.args[0].d.name) {
+            const callee = node.d.leftExpr;
+            if (callee.nodeType === ParseNodeType.Name && callee.d.value === 'len') {
+                tensor = node.d.args[0].d.valueExpr;
+                index = 0;
+            } else if (callee.nodeType === ParseNodeType.MemberAccess && callee.d.member.d.value === 'size') {
+                tensor = callee.d.leftExpr;
+                index = this.intOf(node.d.args[0].d.valueExpr);
+            }
+        } else if (
+            node.nodeType === ParseNodeType.Index &&
+            node.d.items.length === 1 &&
+            !node.d.items[0].d.name &&
+            node.d.leftExpr.nodeType === ParseNodeType.MemberAccess &&
+            node.d.leftExpr.d.member.d.value === 'shape'
+        ) {
+            tensor = node.d.leftExpr.d.leftExpr;
+            index = this.intOf(node.d.items[0].d.valueExpr);
+        }
+        if (!tensor || index === undefined) {
+            return undefined;
+        }
+        const tensorType = this.context.getType(tensor);
+        if (!isClassInstance(tensorType) || !ClassType.isShapedArray(tensorType)) {
+            return undefined;
+        }
+        const dims = this.shapeOf(tensor)?.dims;
+        if (!dims) {
+            return undefined;
+        }
+        const position = index < 0 ? dims.length + index : index;
+        return position >= 0 && position < dims.length ? dims[position] : undefined;
     }
 
     // Size arguments given one by one or as one tuple or list: view(B, T, -1), view((B, T, -1)).
@@ -1929,6 +1982,12 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
             return signed;
         }
     }
+    if (node.nodeType === ParseNodeType.Call) {
+        const iterated = keepRowShapes(node, resultType, context);
+        if (iterated) {
+            return iterated;
+        }
+    }
     if (node.nodeType === ParseNodeType.Call && returnsInferredType(node, context)) {
         return resultType;
     }
@@ -1981,6 +2040,71 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         result = ClassType.cloneForTensorDtype(result, dtype.dtype);
     }
     return result;
+}
+
+// What iterating a shaped tensor gives: a tensor of its rows' shape and its dtype.
+function rowTypeOf(type: Type | undefined): ClassType | undefined {
+    if (
+        !type ||
+        !isClassInstance(type) ||
+        !ClassType.isTorchTensor(type) ||
+        (type.priv.tensorShape === undefined && type.priv.tensorDtype === undefined)
+    ) {
+        return undefined;
+    }
+    const row = type.priv.tensorShape !== undefined ? getIteratedTensorShape(type.priv.tensorShape) : undefined;
+    return ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(type, row), type.priv.tensorDtype);
+}
+
+// zip(names, logits), enumerate(x), reversed(x), iter(x), list(x), sorted(x) over shaped tensors:
+// the builtin takes the tensor as an Iterable[T], which solves T from Tensor.__iter__ (a plain
+// Tensor). A tensor iterates over its rows, so T is a row: zip(a, b) over [C, V] gives
+// tuple[..., Tensor[V]]. Undefined when no argument is a shaped tensor.
+function keepRowShapes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    const callee = context.getType(node.d.leftExpr);
+    const fullName = !callee
+        ? undefined
+        : isClass(callee)
+        ? callee.shared.fullName
+        : isFunction(callee)
+        ? callee.shared.fullName
+        : isOverloaded(callee)
+        ? OverloadedType.getOverloads(callee)[0]?.shared.fullName
+        : undefined;
+    const name = fullName?.startsWith('builtins.') ? fullName.slice('builtins.'.length) : undefined;
+    if (!name || !['zip', 'enumerate', 'reversed', 'iter', 'list', 'sorted'].includes(name)) {
+        return undefined;
+    }
+    const positional = node.d.args.filter((arg) => arg.d.argCategory === ArgCategory.Simple && !arg.d.name);
+    if (positional.length !== node.d.args.filter((arg) => !arg.d.name).length) {
+        return undefined;
+    }
+    const rows = positional.map((arg) => rowTypeOf(context.getType(arg.d.valueExpr)));
+    if (!rows.some((row) => row !== undefined) || !isClassInstance(resultType)) {
+        return undefined;
+    }
+    const isPlainTensor = (type: Type) => isClassInstance(type) && ClassType.isTorchTensor(type);
+    const typeArg = resultType.priv.typeArgs?.[0];
+    if (!typeArg) {
+        return undefined;
+    }
+    let newArg: Type | undefined;
+    if (name === 'zip') {
+        if (!isClassInstance(typeArg) || !isTupleClass(typeArg) || !typeArg.priv.tupleTypeArgs) {
+            return undefined;
+        }
+        const args = typeArg.priv.tupleTypeArgs;
+        if (args.length !== rows.length || args.some((arg) => arg.isUnbounded)) {
+            return undefined;
+        }
+        newArg = specializeTupleClass(
+            typeArg,
+            args.map((arg, i) => (rows[i] && isPlainTensor(arg.type) ? { ...arg, type: rows[i]! } : arg))
+        );
+    } else if (rows[0] && isPlainTensor(typeArg)) {
+        newArg = rows[0];
+    }
+    return newArg ? ClassType.specialize(resultType, [newArg, ...resultType.priv.typeArgs!.slice(1)]) : undefined;
 }
 
 // `parts += [x]` or `parts + [x]` on a list of shaped tensors: list.__iadd__ takes any tensor
@@ -2475,16 +2599,21 @@ function nameDerivedDim(dim: string, derived: Map<string, string>): string {
 }
 
 // A size expression's text, with the legend's variables as their letters: `4 * cfg.n_embed` is `4*E`.
-function dimExpressionText(node: ExpressionNode): string {
-    const text = printExpression(node).replace(/\s+/g, '');
-    const letters = dimLetters(node);
-    if (letters.size === 0) {
-        return text;
-    }
-    return text.replace(/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*/g, (chain) => {
-        const last = chain.slice(chain.lastIndexOf('.') + 1);
-        return letters.get(last) ?? chain;
+// `reads`: parts of the text that read a tensor's dim (`len(d)`), written as that dim.
+function dimExpressionText(node: ExpressionNode, reads: { text: string; dim: string }[] = []): string {
+    let text = printExpression(node).replace(/\s+/g, '');
+    // Placeholders keep the dims out of the legend's renaming.
+    reads.forEach((read, index) => {
+        text = text.split(read.text).join(`\u0000${index}\u0000`);
     });
+    const letters = dimLetters(node);
+    if (letters.size > 0) {
+        text = text.replace(/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*/g, (chain) => {
+            const last = chain.slice(chain.lastIndexOf('.') + 1);
+            return letters.get(last) ?? chain;
+        });
+    }
+    return text.replace(/\u0000(\d+)\u0000/g, (_, index) => reads[Number(index)].dim);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3295,8 +3424,9 @@ function writeTensorText(text: TensorText | undefined): string {
 const dictClassNames = ['dict', 'Mapping', 'MutableMapping', 'defaultdict', 'OrderedDict'];
 
 // A value's type as a comment would write it: `[B, T]` a tensor, `[[B, T]]` a list (`L * [[B, T]]`
-// with a count), `{str: [B, T]}` a dict, `([B], [T])` and `([B, T], ...)` tuples; undefined
-// when there are no shapes in it.
+// with a count), `{str: [B, T]}` a dict; a tuple at the top (depth 0) `[B], [T]` or `each [B, T]`
+// (also one of any length), inside another spec `([B], [T])`. Undefined when there are no shapes
+// in it.
 function specTextOf(type: Type | undefined, depth = 0): string | undefined {
     if (!type || depth > 6 || !isClassInstance(type)) {
         return undefined;
@@ -3309,7 +3439,7 @@ function specTextOf(type: Type | undefined, depth = 0): string | undefined {
         const args = type.priv.tupleTypeArgs;
         if (args.length === 1 && args[0].isUnbounded) {
             const element = specTextOf(args[0].type, depth + 1);
-            return element && `(${element}, ...)`;
+            return element && depth === 0 ? `each ${element}` : undefined;
         }
         if (args.length === 0 || args.some((arg) => arg.isUnbounded)) {
             return undefined;
@@ -3318,7 +3448,13 @@ function specTextOf(type: Type | undefined, depth = 0): string | undefined {
         if (items.some((item) => item === undefined)) {
             return undefined;
         }
-        return items.length === 1 ? `(${items[0]},)` : `(${items.join(', ')})`;
+        if (items.length === 1) {
+            return `(${items[0]},)`;
+        }
+        if (depth > 0) {
+            return `(${items.join(', ')})`;
+        }
+        return items.every((item) => item === items[0]) ? `each ${items[0]}` : items.join(', ');
     }
     const typeArgs = type.priv.typeArgs;
     if (!typeArgs || typeArgs.length === 0) {
@@ -3345,7 +3481,7 @@ function markerFor(offset: number, texts: (string | undefined)[]): ShapeMarker {
         return { offset, text: '?' };
     }
     const same = texts.length > 1 && texts[0] !== undefined && texts.every((text) => text === texts[0]);
-    const written = same ? texts[0]! : texts.map((text) => text ?? '[?]').join(', ');
+    const written = same ? `each ${texts[0]}` : texts.map((text) => text ?? '[?]').join(', ');
     const open = written.indexOf('[');
     const close = written.lastIndexOf(']');
     const prefix = written.slice(0, open);
@@ -3361,7 +3497,7 @@ function markerFor(offset: number, texts: (string | undefined)[]): ShapeMarker {
 // The texts for a value: one per element of a tuple written out (`return x, y`), else one.
 function valueTexts(expr: ExpressionNode, type: Type | undefined): (string | undefined)[] {
     if (expr.nodeType === ParseNodeType.Tuple && type && isClassInstance(type) && isTupleClass(type) && type.priv.tupleTypeArgs) {
-        return type.priv.tupleTypeArgs.map((arg) => specTextOf(arg.type));
+        return type.priv.tupleTypeArgs.map((arg) => specTextOf(arg.type, 1));
     }
     return [specTextOf(type)];
 }
@@ -3405,7 +3541,7 @@ export function getShapeMarkers(parseTree: ModuleNode, getType: (node: Expressio
         if (node.nodeType === ParseNodeType.Assignment && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
             const targets: ExpressionNode[] = [];
             collectTargets(node.d.leftExpr, targets);
-            const texts = targets.map((target) => specTextOf(getType(target)));
+            const texts = targets.map((target) => specTextOf(getType(target), targets.length > 1 ? 1 : 0));
             const offset = node.d.shapeComment.closeBracketOffset - 1;
             markers.push(markerFor(offset, texts));
         }
@@ -3429,7 +3565,8 @@ export interface RedundantShapeComment {
 
 // Whether a written spec says no more than the worked-out value's (given as its text).
 function specAgrees(written: ShapeSpec, inferredText: string | undefined): boolean {
-    const inferred = inferredText !== undefined ? ShapeComment.parse(inferredText)?.specs : undefined;
+    const parsed = inferredText !== undefined ? ShapeComment.parse(inferredText) : undefined;
+    const inferred = parsed && !parsed.each ? parsed.specs : undefined;
     return !!inferred && inferred.length === 1 && specsAgree(written, inferred[0]);
 }
 
@@ -3446,7 +3583,7 @@ function specsAgree(written: ShapeSpec, inferred: ShapeSpec): boolean {
         case 'dict':
             return inferred.kind === 'dict' && specsAgree(written.value, inferred.value);
         case 'tuple':
-            if (inferred.kind !== 'tuple' || written.repeated !== inferred.repeated) {
+            if (inferred.kind !== 'tuple') {
                 return false;
             }
             return (
@@ -3456,10 +3593,6 @@ function specsAgree(written: ShapeSpec, inferred: ShapeSpec): boolean {
         case 'signature':
             return false;
     }
-}
-
-function writeSpecs(specs: ShapeSpec[]): string {
-    return specs.map((spec) => ShapeComment.write(spec)).join(', ');
 }
 
 export function getRedundantShapeComment(
@@ -3492,7 +3625,7 @@ export function getRedundantShapeComment(
 
     let inferred: (string | undefined)[];
     if (targets.length === 1) {
-        if (comment.specs.length !== 1) {
+        if (comment.specs.length !== 1 || comment.each) {
             return undefined;
         }
         inferred = [specTextOf(getType(node.d.rightExpr))];
@@ -3502,14 +3635,14 @@ export function getRedundantShapeComment(
         if (left.nodeType !== ParseNodeType.Tuple || left.d.items.length !== targets.length) {
             return undefined;
         }
-        if (comment.specs.length !== 1 && comment.specs.length !== targets.length) {
+        if (!comment.each && comment.specs.length !== targets.length) {
             return undefined;
         }
         if (right.nodeType === ParseNodeType.Tuple) {
             if (right.d.items.length !== targets.length) {
                 return undefined;
             }
-            inferred = right.d.items.map((item) => specTextOf(getType(item)));
+            inferred = right.d.items.map((item) => specTextOf(getType(item), 1));
         } else {
             // Unpacking something else (a generator, a tensor, a tuple-typed value): its elements.
             const texts = elementTexts(getType(right), targets.length);
@@ -3519,11 +3652,11 @@ export function getRedundantShapeComment(
             inferred = texts;
         }
     }
-    const written = comment.specs.length === 1 ? inferred.map(() => comment.specs[0]) : comment.specs;
+    const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
     if (written.some((spec, index) => !specAgrees(spec, inferred[index]))) {
         return undefined;
     }
-    return { start: comment.commentStart, end: comment.commentEnd, shape: writeSpecs(comment.specs) };
+    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
 }
 
 // A written shape the inferred one makes redundant: the same dims (spaces or commas aside), and
@@ -3546,10 +3679,10 @@ function elementTexts(type: Type | undefined, count: number): (string | undefine
     if (isTupleClass(type) && type.priv.tupleTypeArgs) {
         const args = type.priv.tupleTypeArgs;
         if (args.length === 1 && args[0].isUnbounded) {
-            return Array(count).fill(specTextOf(args[0].type));
+            return Array(count).fill(specTextOf(args[0].type, 1));
         }
         return args.length === count && !args.some((arg) => arg.isUnbounded)
-            ? args.map((arg) => specTextOf(arg.type))
+            ? args.map((arg) => specTextOf(arg.type, 1))
             : undefined;
     }
     if (ClassType.isShapedArray(type)) {
@@ -3557,7 +3690,7 @@ function elementTexts(type: Type | undefined, count: number): (string | undefine
         return Array(count).fill(row !== undefined ? writeTensorText({ shape: row, dtype: type.priv.tensorDtype }) : undefined);
     }
     const element = type.priv.typeArgs?.[0];
-    return element ? Array(count).fill(specTextOf(element)) : undefined;
+    return element ? Array(count).fill(specTextOf(element, 1)) : undefined;
 }
 
 // The shapes a function's return statements give: one for a tensor, one per element for a tuple
@@ -3636,8 +3769,7 @@ export function getRedundantReturnShape(
 ): RedundantShapeComment | undefined {
     const returnComment = functionNode.d.returnShapeComment;
     const outLine = functionNode.d.outLine;
-    let parsed: { specs: ShapeSpec[]; signature?: unknown } | undefined;
-    let multi = false;
+    let parsed: { specs: ShapeSpec[]; each?: boolean | undefined; signature?: unknown } | undefined;
     let start: number;
     let end: number;
     if (returnComment) {
@@ -3654,7 +3786,6 @@ export function getRedundantReturnShape(
             return undefined;
         }
         parsed = fromLine;
-        multi = outLine.text.slice(0, index).split(',').filter((name) => name.trim() !== '').length > 1;
         start = outLine.start;
         end = outLine.shapeStart + index + fromLine.length;
     } else {
@@ -3668,7 +3799,7 @@ export function getRedundantReturnShape(
         return undefined;
     }
     const specs = parsed.specs as { kind: 'tensor'; shape: string; dtype?: string }[];
-    const written = specs.length === 1 && (multi || inferred.length > 1) ? inferred.map(() => specs[0]) : specs;
+    const written = parsed.each ? inferred.map(() => specs[0]) : specs;
     if (written.length !== inferred.length) {
         return undefined;
     }
@@ -3677,7 +3808,7 @@ export function getRedundantReturnShape(
             return undefined;
         }
     }
-    return { start, end, shape: writeSpecs(parsed.specs) };
+    return { start, end, shape: ShapeComment.writeSpecs(parsed) };
 }
 
 export function getRedundantShapeComments(
@@ -3740,6 +3871,7 @@ export function getRedundantArgShapeComment(
         !comment ||
         comment.signature ||
         comment.specs.length !== 1 ||
+        comment.each ||
         isShapeMarker(comment) ||
         comment.commentStart === undefined ||
         comment.commentEnd === undefined
@@ -3752,7 +3884,7 @@ export function getRedundantArgShapeComment(
     if (!unshaped || !specAgrees(comment.specs[0], specTextOf(unshaped))) {
         return undefined;
     }
-    return { start: comment.commentStart, end: comment.commentEnd, shape: writeSpecs(comment.specs) };
+    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
 }
 
 function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {

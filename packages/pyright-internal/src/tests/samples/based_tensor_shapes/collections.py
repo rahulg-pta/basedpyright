@@ -1,5 +1,5 @@
 # Shapes in containers: `[[S]]` on declared lists, `{str: [S]}` on dicts, lists that share one shape,
-# argument comments, norm.
+# argument comments, norm, iterating with zip/enumerate, sizes read off tensors.
 from collections.abc import Mapping
 from typing import Protocol
 from dataclasses import dataclass
@@ -124,16 +124,24 @@ def written(c: Counted, x: Tensor):
     reveal_type(b, expected_text="list[Tensor[]]")
     pair = (x, x)  # ([B, T], [B, T+1])
     reveal_type(pair, expected_text="tuple[Tensor[B, T], Tensor[B, T+1]]")
-    many = tuple(c.ffn)  # ([B, T, E], ...)
-    reveal_type(many, expected_text="tuple[Tensor[B, T, E], ...]")
-    three = (x, x, x)  # 3 * ([B],)
+    many = tuple(c.ffn)  # each [B, T, E]
+    reveal_type(many, expected_text="tuple[Tensor[B, T, E], ...]")  # each: every element, any length
+    three = (x, x, x)  # each [B]
     reveal_type(three, expected_text="tuple[Tensor[B], Tensor[B], Tensor[B]]")
+    p, q = x, x  # each [B, T]
+    reveal_type(q, expected_text="Tensor[B, T]")  # each: every name
     p, q = x, x  # [B, T]
-    reveal_type(q, expected_text="Tensor[B, T]")  # one shape: every name
+    reveal_type(q, expected_text="Tensor")  # a plain shape doesn't spread over names
+    agree, kl = [], []  # each [[C]]
+    reveal_type(kl, expected_text="list[Tensor[C]]")
+    no_each = []  # each [C]
+    reveal_type(no_each, expected_text="list[Unknown]")  # each is for tuples: a list's is [[C]]
     logits, parts = x, [x]  # [B, T, V], [[B, T]]
     reveal_type(parts, expected_text="list[Tensor[B, T]]")
     single = (x, x)  # [B], [T]
-    reveal_type(single, expected_text="tuple[Tensor, Tensor]")  # one name takes one spec: `([B], [T])`
+    reveal_type(single, expected_text="tuple[Tensor[B], Tensor[T]]")  # one name: its tuple's elements
+    bare = (x, x)  # [B]
+    reveal_type(bare, expected_text="tuple[Tensor, Tensor]")  # a plain shape doesn't spread: `each`
     rows = x.view(2, -1)  # [(B*T), E]
     reveal_type(rows, expected_text="Tensor[(B*T), E]")  # parens in a dim: still a tensor
 
@@ -146,3 +154,33 @@ def empty_dict():
     reveal_type(by_layer, expected_text="dict[int, Tensor[B, T]]")
     filled = {"a": torch.zeros(3)}  # {str: [N]}
     reveal_type(filled, expected_text="dict[{'a': Tensor[N]}]")  # known keys: each value
+
+
+# zip, enumerate, reversed, iter, list and sorted over a shaped tensor give its rows, as a for
+# loop does (they take it as an Iterable, whose element would otherwise be a plain Tensor).
+def rows_of(logits: Tensor, names: list[str]):
+    # logits: [C, V]
+    mask = logits > 0
+    for name, l, m in zip(names, logits, mask, strict=True):
+        reveal_type(l, expected_text="Tensor[V]")
+        reveal_type(m, expected_text="Tensor bool[V]")
+    for i, row in enumerate(logits):
+        reveal_type(row, expected_text="Tensor[V]")
+    for row in reversed(logits):
+        reveal_type(row, expected_text="Tensor[V]")
+    reveal_type(list(logits), expected_text="list[Tensor[V]]")
+    reveal_type(iter(logits), expected_text="Iterator[Tensor[V]]")
+    reveal_type(sorted(logits, key=len), expected_text="list[Tensor[V]]")
+    for (i, l), m in zip(enumerate(logits), mask):
+        reveal_type(l, expected_text="Tensor[V]")
+
+
+# A size read off a shaped tensor (len(x), x.shape[i], x.size(i)) is that dim, also in arithmetic.
+def sizes_from(W: Tensor, d: Tensor):
+    # W: [V, E]
+    # d: long[N]
+    reveal_type(torch.arange(len(W)), expected_text="Tensor long[V]")
+    reveal_type(torch.arange(W.shape[0]), expected_text="Tensor long[V]")
+    reveal_type(torch.zeros(W.size(-1), len(d) - 4), expected_text="Tensor[E, N-4]")
+    reveal_type(torch.zeros(len(W[0])), expected_text="Tensor[E]")
+    reveal_type(torch.zeros(len([1, 2])), expected_text="Tensor[len([1,2])]")  # not a tensor: as written

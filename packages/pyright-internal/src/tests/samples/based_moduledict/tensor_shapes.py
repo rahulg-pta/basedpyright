@@ -34,12 +34,12 @@ x = make()  # [B T E]
 x = make()  # [(B*T) E]
 reveal_type(x, expected_text="Tensor[(B*T) E]")
 
-a, b = pair()  # [B T]
+a, b = pair()  # each [B T]
 reveal_type(a, expected_text="Tensor[B T]")
 reveal_type(b, expected_text="Tensor[B T]")
 
 c, d = pair()  # [B T]
-reveal_type(c, expected_text="Tensor[B T]")  # one shape: every name
+reveal_type(c, expected_text="Tensor")  # a plain shape doesn't spread over a tuple: `each`
 
 agree = (
     make()
