@@ -915,6 +915,11 @@ export interface ClassDetailsPriv {
     // as Linear([..., E]) -> [..., V]; part of the type's identity, like known entries.
     tensorSignature?: string | undefined;
 
+    // An nn.Linear, nn.Embedding or norm's parameter shapes, from its arguments (weight -> "M, D"):
+    // `layer.weight` reads its shape from here. Not part of the type's identity: it goes with the
+    // signature, and is dropped with it when two layers merge.
+    tensorParams?: Map<string, string> | undefined;
+
     // A numpy ndarray of matplotlib Axes from plt.subplots(3, 1) or fig.subplots(2, 3), or
     // its .flat (a numpy flatiter): the Axes type and the number of dimensions (1 or 2;
     // always 1 for a flatiter). Indexing to an element or iterating it gives Axes rather
@@ -1259,6 +1264,12 @@ export namespace ClassType {
     export function cloneForTensorSignature(classType: ClassType, signature: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorSignature = signature;
+        return newClassType;
+    }
+
+    export function cloneForTensorParams(classType: ClassType, params: Map<string, string> | undefined): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorParams = params;
         return newClassType;
     }
 
@@ -4466,7 +4477,10 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                 typeToAdd.priv.tensorSignature !== undefined &&
                 isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
             ) {
-                unionType.priv.subtypes[i] = ClassType.cloneForTensorSignature(type, undefined);
+                unionType.priv.subtypes[i] = ClassType.cloneForTensorParams(
+                    ClassType.cloneForTensorSignature(type, undefined),
+                    undefined
+                );
                 return;
             }
 

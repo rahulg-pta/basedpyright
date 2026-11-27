@@ -1,9 +1,9 @@
 """Dtypes: a tensor that isn't a float shows its dtype before the shape, Tensor bool[T, T].
 
 dims:
-    B = batch_size   batch size
-    T = block_size   context length
-    V = vocab_size   tokens in the vocabulary
+    B = "batch_size"  # batch size
+    T = "block_size"  # context length
+    V = "vocab_size"  # tokens in the vocabulary
 """
 
 import torch

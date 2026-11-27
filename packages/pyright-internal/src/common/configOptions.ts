@@ -437,6 +437,10 @@ export interface DiagnosticRuleSet {
     reportInvalidAbstractMethod: DiagnosticLevel;
     reportSelfClsDefault: DiagnosticLevel;
     allowedUntypedLibraries: string[];
+
+    // The project's dims legend (`[tool.basedpyright.dims]`): a letter's TOML string, `"n_head"`,
+    // `"head_size = E/nh"` or `"E/nh"`. A module docstring's `dims:` section overrides it.
+    dims: Record<string, string>;
 }
 
 export function cloneDiagnosticRuleSet(diagSettings: DiagnosticRuleSet): DiagnosticRuleSet {
@@ -712,6 +716,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         reportInvalidAbstractMethod: 'none',
         reportSelfClsDefault: 'none',
         allowedUntypedLibraries: [],
+        dims: {},
     };
 
     return diagSettings;
@@ -834,6 +839,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         reportSelfClsDefault: 'none',
         reportEmptyAbstractUsage: 'none',
         allowedUntypedLibraries: [],
+        dims: {},
     };
 
     return diagSettings;
@@ -956,6 +962,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         reportSelfClsDefault: 'none',
         reportEmptyAbstractUsage: 'none',
         allowedUntypedLibraries: [],
+        dims: {},
     };
 
     return diagSettings;
@@ -1077,6 +1084,7 @@ export const getRecommendedDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportSelfClsDefault: 'warning',
     reportEmptyAbstractUsage: 'warning',
     allowedUntypedLibraries: [],
+    dims: {},
 });
 
 export const getAllDiagnosticRuleSet = (): DiagnosticRuleSet => ({
@@ -1195,6 +1203,7 @@ export const getAllDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportSelfClsDefault: 'error',
     reportEmptyAbstractUsage: 'error',
     allowedUntypedLibraries: [],
+    dims: {},
 });
 
 export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
@@ -1314,6 +1323,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         reportSelfClsDefault: 'none',
         reportEmptyAbstractUsage: 'none',
         allowedUntypedLibraries: [],
+        dims: {},
     };
 
     return diagSettings;
@@ -1693,6 +1703,23 @@ export class ConfigOptions {
                     }
                 });
                 configRuleSet.allowedUntypedLibraries = allowedUntypedLibraries;
+            }
+        }
+
+        // Read the config "dims": a table of letter = "variable", "variable = definition" or "definition".
+        if (configObj.dims !== undefined) {
+            if (typeof configObj.dims !== 'object' || configObj.dims === null || Array.isArray(configObj.dims)) {
+                console.error(`Config "dims" field must contain a table of letter = "variable".`);
+            } else {
+                const dims: Record<string, string> = {};
+                Object.entries(configObj.dims as Record<string, unknown>).forEach(([letter, value]) => {
+                    if (typeof value !== 'string') {
+                        console.error(`Config "dims" field "${letter}" must be a string.`);
+                    } else {
+                        dims[letter] = value;
+                    }
+                });
+                configRuleSet.dims = dims;
             }
         }
 

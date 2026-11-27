@@ -1,12 +1,12 @@
 """Shapes through layers, from sizes and through einops.
 
 dims:
-    B = batch_size   batch size
-    T = block_size   context length
-    E = n_embed      embedding size
-    V = vocab_size   tokens in the vocabulary
-    nh = n_head      attention heads
-    hs = head_size = E/nh   head size: a variable and a definition
+    B = "batch_size"  # batch size
+    T = "block_size"  # context length
+    E = "n_embed"  # embedding size
+    V = "vocab_size"  # tokens in the vocabulary
+    nh = "n_head"  # attention heads
+    hs = "head_size = E/nh"  # head size: a variable and a definition
 """
 
 import torch
@@ -189,3 +189,34 @@ class MaskedChild(Masked):
 
 
 reveal_type(Masked(8, 4).pos, expected_text="Tensor[T, E]")
+
+
+# A layer's parameters have shapes from its arguments: nn.Linear stores weight as [out, in].
+class CustomInit(nn.Linear):
+    def __init__(self, n: int):
+        super().__init__(n, 2 * n)
+
+
+class Params(nn.Module):
+    def __init__(self, n_embed: int, vocab_size: int):
+        super().__init__()
+        self.fc = nn.Linear(n_embed, 4 * n_embed)
+        self.emb = nn.Embedding(vocab_size, n_embed)
+        self.ln = nn.LayerNorm(n_embed)
+        self.custom = CustomInit(n_embed)
+        reveal_type(self.fc.weight, expected_text="Tensor[4*E, E]")
+        reveal_type(self.fc.bias, expected_text="Tensor[4*E]")
+        reveal_type(self.fc.weight.T, expected_text="Tensor[E, 4*E]")
+        reveal_type(self.emb.weight, expected_text="Tensor[V, E]")
+        reveal_type(self.ln.weight, expected_text="Tensor[E]")
+        # its own __init__ may change what the arguments mean: no shape
+        reveal_type(self.custom.weight, expected_text="Tensor")
+
+    # A property with `-> Tensor` reads the shape its body gives, as a call does.
+    @property
+    def W_in(self) -> Tensor:
+        return self.fc.weight.T
+
+
+reveal_type(Params(4, 10).W_in, expected_text="Tensor[E, 4*E]")
+reveal_type(Params(4, 10).emb.weight, expected_text="Tensor[V, E]")

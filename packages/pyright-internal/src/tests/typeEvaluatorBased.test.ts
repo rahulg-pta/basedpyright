@@ -414,6 +414,22 @@ test('tensor shapes through layers, from sizes and through einops', () => {
     validateResults(analysisResults, 0);
 });
 
+test('project dims ([tool.basedpyright.dims]) name sizes in every file; a docstring `dims:` overrides them', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    configOptions.diagnosticRuleSet.dims = {
+        B: 'batch_size',
+        T: 'block_size',
+        E: 'n_embed',
+        nh: 'n_head',
+        hs: 'head_size = E/nh',
+        X: 'n_ctx',
+    };
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/project_dims.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool[T, T])', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.defaultPythonVersion = pythonVersion3_14;
@@ -468,6 +484,9 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         '38:23-34 Shape comment "[B, T, V]" can be removed: the shape is worked out without it', // no dtype written: the shape's enough
         '47:34-39 Shape comment "[C]" can be removed: the shape is worked out without it', // an argument's comment (not [Q, B, T, E]: a count)
         '54:36-46 Shape comment "[[T, V]]" can be removed: the shape is worked out without it', // a list's elements (not `L * [[T, V]]`: a count)
+        '61:22-30 Shape comment "[B, T]" can be removed: the shape is worked out without it', // a return's comment
+        '66:20-33 Shape comment "[B, T], [T]" can be removed: the shape is worked out without it', // element by element
+        '71:25-38 Shape comment "each [B, T]" can be removed: the shape is worked out without it', // (not 75: no x shape; not 80: a marker)
     ]);
 });
 

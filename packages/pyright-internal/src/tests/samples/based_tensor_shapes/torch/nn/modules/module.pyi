@@ -12,14 +12,19 @@ class Module:
 
 # Layers whose call shapes follow from their arguments (see getTorchLayerSignature).
 class Linear(Module):
+    weight: Tensor
+    bias: Tensor
     def __init__(self, in_features: int, out_features: int, bias: bool = True) -> None: ...
     def forward(self, input: Tensor) -> Tensor: ...
 
 class Embedding(Module):
+    weight: Tensor
     def __init__(self, num_embeddings: int, embedding_dim: int) -> None: ...
     def forward(self, input: Tensor) -> Tensor: ...
 
 class LayerNorm(Module):
+    weight: Tensor
+    bias: Tensor
     def __init__(self, normalized_shape: int) -> None: ...
     def forward(self, input: Tensor) -> Tensor: ...
 

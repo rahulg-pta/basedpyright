@@ -15,7 +15,8 @@ reveal_type(display, expected_text="ModuleDict[{'tau': Linear([..., 1]) -> [...,
 
 # Reads with a literal key give that key's type.
 assert_type(core["tau"], nn.Linear)
-assert_type(core["pos"].weight, torch.Tensor)
+# A layer's parameters take shapes from its arguments: Embedding(3, D).weight is [3, D].
+reveal_type(core["pos"].weight, expected_text="Tensor[3, D]")
 assert_type(display["act" if len(display) else "tau"], nn.ReLU | nn.Linear)
 # This should generate an error.
 core["tu"]

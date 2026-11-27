@@ -2527,14 +2527,20 @@ function namedDtype(
 }
 
 // ---------------------------------------------------------------------------------------
-// The dims legend: a `dims:` section in the module's docstring, one letter per line, with the
-// variable it stands for after `=` and a description after that:
+// The dims legend: a letter per size variable, so shapes print with letters. The project's
+// (`[tool.basedpyright.dims]` in pyproject.toml, `"dims"` in pyrightconfig.json), then a `dims:`
+// section in the module's docstring, whose lines are the same TOML entries, so a line copies
+// between the two unchanged:
 //
 //     dims:
-//         B  batch size
-//         T = block_size   context length
-//         E = n_embed      embedding size
-//         hs = head_size = E/nh   head size: a variable and a definition
+//     B = "batch_size"  # rows in a batch
+//     T = "block_size"  # context length
+//     E = "n_embed"
+//     hs = "head_size = E/nh"  # a variable and a definition
+//     C = "E/nh"  # a definition alone
+//
+// The docstring's entries win: the same letter replaces the project's, and so does the same
+// variable under another letter. The section ends at a blank line or a line that isn't an entry.
 //
 // A size written with a variable of the legend prints as its letter, matched by the last name
 // (cfg.n_embed, self.n_embed and n_embed are all E): nn.Linear(cfg.n_embed, 4 * cfg.n_embed) is
@@ -2543,51 +2549,77 @@ function namedDtype(
 export interface DimLegendEntry {
     letter: string;
 
-    // The variable the letter stands for: `E = n_embed`.
+    // The variable the letter stands for: `E = "n_embed"`.
     name?: string;
 
-    // A size made of other letters: `hs = E/nh`, or after the variable, `hs = head_size = E/nh`.
+    // A size made of other letters: `hs = "E/nh"`, or after the variable, `hs = "head_size = E/nh"`.
     // Shapes print E/nh as hs, and nh*hs is E.
     definition?: string;
 
     description: string;
 }
 
+// An entry from a letter and its TOML string: `"n_head"`, `"head_size = E/nh"` or `"E/nh"`. The
+// other order (`"E/nh = head_size"`) isn't how Python chains an assignment and gives nothing.
+function dimLegendEntry(letter: string, value: string, description = ''): DimLegendEntry | undefined {
+    const parts = value.split('=').map((part) => part.trim());
+    const isName = (part: string | undefined) => part !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(part);
+    const isSize = (part: string) => part !== '' && /^[A-Za-z0-9_*/()+.\s-]+$/.test(part);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(letter) || parts.length > 2 || !parts.every(isSize)) {
+        return undefined;
+    }
+    if (parts.length === 2) {
+        return isName(parts[0]) ? { letter, name: parts[0], definition: parts[1], description } : undefined;
+    }
+    return isName(parts[0])
+        ? { letter, name: parts[0], description }
+        : { letter, definition: parts[0], description };
+}
+
+// The project's dims, recorded for each module as it's bound (a settings change binds again).
+const projectDims = new WeakMap<ModuleNode, Record<string, string>>();
+
+export function setProjectDims(moduleNode: ModuleNode, dims: Record<string, string>) {
+    projectDims.set(moduleNode, dims);
+    dimLegendCache.delete(moduleNode);
+}
+
 const dimLegendCache = new WeakMap<ModuleNode, DimLegendEntry[]>();
+
+// `B = "batch_size"  # rows in a batch`: a TOML entry, either quote, the comment optional.
+const docstringEntryRegEx = /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#\s*(.*))?$/;
 
 export function getDimLegend(moduleNode: ModuleNode): DimLegendEntry[] {
     const cached = dimLegendCache.get(moduleNode);
     if (cached) {
         return cached;
     }
-    const entries: DimLegendEntry[] = [];
+    const fileEntries: DimLegendEntry[] = [];
     const lines = getDocString(moduleNode.d.statements)?.split(/\r?\n/) ?? [];
     const start = lines.findIndex((line) => /^\s*dims\s*:\s*$/.test(line));
     if (start >= 0) {
         let indent: number | undefined;
         for (const line of lines.slice(start + 1)) {
-            const match = line.match(
-                /^(\s+)([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*([A-Za-z0-9_*/()+.-]+))?(?:\s*=\s*([A-Za-z0-9_*/()+.-]+))?(?:[\s,:]+(.*))?$/
-            );
-            // The section ends at a blank line or a line that isn't indented like the first.
+            const match = line.match(docstringEntryRegEx);
             if (!match || (indent !== undefined && match[1].length !== indent)) {
                 break;
             }
             indent ??= match[1].length;
-            // `hs = head_size = E/nh`: the variable, then the definition, as a chained assignment
-            // reads; either alone works too. The other order (`hs = E/nh = head_size`) isn't Python
-            // and gives nothing.
-            const first = match[3];
-            const second = match[4];
-            const isName = first !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(first);
-            entries.push({
-                letter: match[2],
-                name: isName ? first : undefined,
-                definition: isName ? second : second === undefined ? first : undefined,
-                description: (match[5] ?? '').trim(),
-            });
+            const entry = dimLegendEntry(match[2], match[3] ?? match[4], (match[5] ?? '').trim());
+            if (entry) {
+                fileEntries.push(entry);
+            }
         }
     }
+    const fileLetters = new Set(fileEntries.map((entry) => entry.letter));
+    const fileNames = new Set(fileEntries.flatMap((entry) => (entry.name ? [entry.name] : [])));
+    const projectEntries = Object.entries(projectDims.get(moduleNode) ?? {})
+        .map(([letter, value]) => dimLegendEntry(letter, value))
+        .filter(
+            (entry): entry is DimLegendEntry =>
+                !!entry && !fileLetters.has(entry.letter) && !(entry.name && fileNames.has(entry.name))
+        );
+    const entries = [...projectEntries, ...fileEntries];
     dimLegendCache.set(moduleNode, entries);
     return entries;
 }
@@ -2819,6 +2851,67 @@ export function getTorchLayerSignature(
     }
     const dim = size(1, 'embedding_dim');
     return dim ? `([...]) -> [..., ${dim}]` : undefined;
+}
+
+// A layer's parameters' shapes, from the same arguments: nn.Linear(in, out) has weight [out, in]
+// and bias [out], nn.Embedding(num, dim) weight [num, dim], nn.LayerNorm(n) and nn.RMSNorm(n)
+// weight [n] (and LayerNorm's bias). `self.fc_in.weight` is then Tensor[M, D]. Only for the torch
+// class itself or a subclass that keeps its __init__ (ResidualProj(nn.Linear)).
+const paramLayers: Record<string, { args: [number, string][]; params: Record<string, number[]> }> = {
+    Linear: { args: [[0, 'in_features'], [1, 'out_features']], params: { weight: [1, 0], bias: [1] } },
+    Embedding: { args: [[0, 'num_embeddings'], [1, 'embedding_dim']], params: { weight: [0, 1] } },
+    LayerNorm: { args: [[0, 'normalized_shape']], params: { weight: [0], bias: [0] } },
+    RMSNorm: { args: [[0, 'normalized_shape']], params: { weight: [0] } },
+};
+
+export function getTorchLayerParams(
+    classType: ClassType,
+    argList: LayerArg[],
+    context: ShapeInferenceContext
+): Map<string, string> | undefined {
+    const initClass = definingClass(classType, '__init__');
+    if (!initClass || !isTorchNnClass(initClass) || !(initClass.shared.name in paramLayers)) {
+        return undefined;
+    }
+    const layer = paramLayers[initClass.shared.name];
+    const args: Args = { positional: [], keywords: new Map() };
+    for (const arg of argList) {
+        if (!arg.valueExpression) {
+            return undefined;
+        }
+        if (arg.name) {
+            args.keywords.set(arg.name, arg.valueExpression);
+        } else {
+            args.positional.push(arg.valueExpression);
+        }
+    }
+    const inference = new ShapeInference(context);
+    const sizes = layer.args.map(([index, name]) => {
+        const node = getArg(args, index, name);
+        return node ? inference.sizeText(node) : undefined;
+    });
+    if (sizes.some((size) => size === undefined)) {
+        return undefined;
+    }
+    const params = new Map<string, string>();
+    Object.entries(layer.params).forEach(([name, dims]) => params.set(name, dims.map((dim) => sizes[dim]).join(', ')));
+    return params;
+}
+
+// The type of `layer.weight` (or another parameter) when the layer knows its shape.
+export function getLayerParamType(layerType: Type, memberName: string, memberType: Type): Type {
+    if (!isClassInstance(layerType) || !layerType.priv.tensorParams) {
+        return memberType;
+    }
+    const shape = layerType.priv.tensorParams.get(memberName);
+    if (shape === undefined) {
+        return memberType;
+    }
+    return mapSubtypes(memberType, (subtype) =>
+        isClassInstance(subtype) && ClassType.isShapedArray(subtype) && subtype.priv.tensorShape === undefined
+            ? ClassType.cloneForTensorShape(subtype, shape)
+            : subtype
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3845,6 +3938,43 @@ export function getRedundantShapeComment(
     return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
 }
 
+// A return's trailing shape comment the fork works out anyway (`return self.lm_head(h)  # [B, T, V]`).
+// The comment applies only to the function's return type, so the expression's own type is the
+// worked-out one; `return x, y  # [S1], [S2]` (or `each [S]`) compares element by element.
+export function getRedundantReturnComment(
+    node: ReturnNode,
+    getType: (node: ExpressionNode) => Type | undefined
+): RedundantShapeComment | undefined {
+    const comment = node.d.shapeComment;
+    const expr = node.d.expr;
+    if (
+        !expr ||
+        !comment ||
+        comment.signature ||
+        isShapeMarker(comment) ||
+        comment.commentStart === undefined ||
+        comment.commentEnd === undefined
+    ) {
+        return undefined;
+    }
+    let inferred: (string | undefined)[];
+    if (comment.specs.length === 1 && !comment.each) {
+        inferred = [specTextOf(getType(expr))];
+    } else if (expr.nodeType === ParseNodeType.Tuple) {
+        if (!comment.each && comment.specs.length !== expr.d.items.length) {
+            return undefined;
+        }
+        inferred = expr.d.items.map((item) => specTextOf(getType(item), 1));
+    } else {
+        return undefined;
+    }
+    const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
+    if (written.some((spec, index) => !specAgrees(spec, inferred[index]))) {
+        return undefined;
+    }
+    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
+}
+
 // A written shape the inferred one makes redundant: the same dims (spaces or commas aside), and
 // the written dtype, if any, the inferred one (`float` isn't: no dtype may be one not known).
 function writtenAgrees(written: TensorText, inferred: TensorText | undefined): boolean {
@@ -4011,6 +4141,12 @@ export function getRedundantShapeComments(
         }
         if (node.nodeType === ParseNodeType.Argument) {
             const redundant = getRedundantArgShapeComment(node, getType);
+            if (redundant) {
+                found.push(redundant);
+            }
+        }
+        if (node.nodeType === ParseNodeType.Return) {
+            const redundant = getRedundantReturnComment(node, getType);
             if (redundant) {
                 found.push(redundant);
             }

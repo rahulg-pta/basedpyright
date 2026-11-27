@@ -428,6 +428,7 @@ import {
     getReturnShapeFromDocstring,
     getShapeCommentForTarget,
     getRegisteredBuffer,
+    getLayerParamType,
     inferTensorShape,
     applySignatureToShapes,
     isShapeMarker,
@@ -6571,6 +6572,7 @@ export function createTypeEvaluator(
             flags | EvalFlags.NoSpecialize
         );
         typeResult.type = getAxesArrayMemberType(baseTypeResult.type, node.d.member.d.value, typeResult.type);
+        typeResult.type = getLayerParamType(baseTypeResult.type, node.d.member.d.value, typeResult.type);
 
         if (isCodeFlowSupportedForReference(node)) {
             // Before performing code flow analysis, update the cache to prevent recursion.
@@ -26424,6 +26426,16 @@ export function createTypeEvaluator(
     // under a Sequence annotation keeps Sequence. Return statements are still checked
     // against the declared type; stubs, py.typed libraries, async functions and bodies
     // that give no single fitting shape keep the declared type.
+    // A property's synthesized __get__ (an overload, see properties.ts) carries its getter's
+    // declaration: `attn.W_Q` reads the shape the getter's body gives, as a call would.
+    function isPropertyGetAccessor(type: FunctionType) {
+        return (
+            FunctionType.isSynthesizedMethod(type) &&
+            type.shared.name === '__get__' &&
+            type.shared.declaration?.node.nodeType === ParseNodeType.Function
+        );
+    }
+
     function getShapedReturnTypeOfDict(type: FunctionType, declaredReturnType: Type): Type | undefined {
         if (!type.shared.declaredReturnType || !hasShapeableClass(declaredReturnType, 0)) {
             return undefined;
@@ -26435,7 +26447,7 @@ export function createTypeEvaluator(
             functionNode.d.isAsync ||
             FunctionType.isStubDefinition(type) ||
             FunctionType.isPyTypedDefinition(type) ||
-            FunctionType.isOverloaded(type) ||
+            (FunctionType.isOverloaded(type) && !isPropertyGetAccessor(type)) ||
             FunctionType.isParamSpecValue(type) ||
             FunctionType.isAbstractMethod(type)
         ) {

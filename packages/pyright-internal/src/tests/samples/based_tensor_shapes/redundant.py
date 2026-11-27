@@ -54,3 +54,27 @@ def args(x: torch.Tensor):
 rows_list = [logits[0], logits[1]]  # [[T, V]]
 counted = [logits[0]]  # L * [[T, V]]
 declared: dict[str, torch.Tensor] = {}  # {str: [T, V]}
+
+
+def returns(x: torch.Tensor):
+    # x: [B, T]
+    return x.float()  # [B, T]
+
+
+def returns_pair(x: torch.Tensor):
+    # x: [B, T]
+    return x, x[0]  # [B, T], [T]
+
+
+def returns_each(x: torch.Tensor):
+    # x: [B, T]
+    return x, x.float()  # each [B, T]
+
+
+def returns_needed(x: torch.Tensor):
+    return x.float()  # [B, T]
+
+
+def returns_marker(x: torch.Tensor):
+    # x: [B, T]
+    return x.float()  # [?]

@@ -52,6 +52,7 @@ import { ImportResult } from './importResult';
 import { Scope } from './scope';
 import { SymbolTable } from './symbol';
 import { TestWalker } from './testWalker';
+import { setProjectDims } from './tensorShapes';
 import { TypeEvaluator } from './typeEvaluatorTypes';
 import { BaselineHandler } from '../baseline';
 import { INotebookContent } from '@jupyterlab/nbformat';
@@ -995,6 +996,7 @@ export class SourceFile {
 
                     const fileInfo = this._buildFileInfo(configOptions, importLookup, builtinsScope, futureImports);
                     nodeInfo.setFileInfo(parseTree, fileInfo);
+                    setProjectDims(parseTree, fileInfo.diagnosticRuleSet.dims);
 
                     const binder = new Binder(fileInfo, configOptions.indexGenerationMode, cellChainIndex, nodeInfo);
                     this._writableData.isBindingInProgress = true;

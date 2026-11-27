@@ -22,7 +22,7 @@ import { ConstraintTracker } from './constraintTracker';
 import { applyConstructorTransform, hasConstructorTransform } from './constructorTransform';
 import { applyFrozenDictEntries, isKnownEntriesClass } from './frozenDicts';
 import { applySimpleNamespaceEntries } from './simpleNamespaces';
-import { getListLengthText, getTorchLayerSignature } from './tensorShapes';
+import { getListLengthText, getTorchLayerParams, getTorchLayerSignature } from './tensorShapes';
 import { Arg, CallResult, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import {
     ClassType,
@@ -296,6 +296,15 @@ export function validateConstructorArgs(
         );
         if (signature) {
             returnResult.returnType = ClassType.cloneForTensorSignature(returnResult.returnType, signature);
+        }
+        // Its parameters' shapes: nn.Linear(D, M).weight is [M, D].
+        const params = getTorchLayerParams(
+            type,
+            argList.map((arg) => ({ name: arg.name?.d.value, valueExpression: arg.valueExpression })),
+            { getType: (node) => evaluator.getTypeOfExpression(node).type }
+        );
+        if (params && isClassInstance(returnResult.returnType)) {
+            returnResult.returnType = ClassType.cloneForTensorParams(returnResult.returnType, params);
         }
     }
 

@@ -1041,6 +1041,14 @@
         "default": []
       }
     },
+    "dims": {
+      "type": "object",
+      "title": "The project's dims legend: a letter per size variable, so tensor shapes print with letters. Each value is the variable (\"n_head\"), the variable and a definition (\"head_size = E/nh\"), or a definition alone (\"E/nh\"). A module docstring's `dims:` section, with the same entries, overrides it for that file.",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
+    },
     "failOnWarnings": {
       "type": "boolean",
       "title": "Whether to exit with a non-zero exit code in the CLI if any \"warning\" diagnostics are reported. Has no effect on the language server. This is equivalent to the `--warnings` CLI argument.",
