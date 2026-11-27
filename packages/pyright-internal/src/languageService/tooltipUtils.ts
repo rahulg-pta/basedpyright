@@ -98,12 +98,6 @@ export function getToolTipForType(
             }
         }
     }
-    // A torch function or method in a call whose result has a worked-out shape
-    // (logp.argmax(-1, keepdim=True)) shows that shape as its return type.
-    if (isFunction(type) && typeNode?.nodeType === ParseNodeType.Name) {
-        type = withCallResultShape(evaluator, type, typeNode);
-    }
-
     let signatureString = '';
     if (isOverloaded(type)) {
         signatureString = label.length > 0 ? `(${label})\n` : '';
@@ -1108,13 +1102,9 @@ function getModuleCallFunction(
     if (inputs) {
         fn = withParamShapes(fn, inputs);
     }
-    if (callNode) {
-        const resultType = getTypeBeforeComment(callNode, (expr) => evaluator.getType(expr));
-        if (resultType && isClassInstance(resultType) && resultType.priv.tensorShape !== undefined) {
-            fn = withReturnType(fn, resultType);
-        }
-    } else if (type.priv.tensorSignature !== undefined) {
-        // A layer outside a call returns its signature's output: Tensor[..., V].
+    // A layer returns its signature's output: Tensor[..., V]. What a call gives shows in the
+    // hover's call line.
+    if (type.priv.tensorSignature !== undefined) {
         const outputs = ShapeComment.parse(type.priv.tensorSignature)?.signature?.outputs;
         const returnType = fn.priv.specializedTypes?.returnType ?? fn.shared.declaredReturnType;
         if (outputs?.length === 1 && returnType && isClassInstance(returnType) && ClassType.isTorchTensor(returnType)) {
@@ -1130,21 +1120,6 @@ function withReturnType(type: FunctionType, returnType: Type): FunctionType {
         parameterTypes: type.shared.parameters.map((_, index) => FunctionType.getParamType(type, index)),
         parameterDefaultTypes: type.priv.specializedTypes?.parameterDefaultTypes,
         returnType,
-    };
-    return clone;
-}
-
-export function withCallResultShape(evaluator: TypeEvaluator, type: FunctionType, node: NameNode): FunctionType {
-    const callNode = ParseTreeUtils.getCallForName(node);
-    const resultType = callNode ? getTypeBeforeComment(callNode, (expr) => evaluator.getType(expr)) : undefined;
-    if (!resultType || !isClassInstance(resultType) || resultType.priv.tensorShape === undefined) {
-        return type;
-    }
-    const clone = TypeBase.cloneType(type);
-    clone.priv.specializedTypes = {
-        parameterTypes: type.shared.parameters.map((_, index) => FunctionType.getParamType(type, index)),
-        parameterDefaultTypes: type.priv.specializedTypes?.parameterDefaultTypes,
-        returnType: resultType,
     };
     return clone;
 }
@@ -1171,6 +1146,25 @@ export function getTypeForToolTip(evaluator: TypeEvaluator, node: ExpressionNode
             (accessType.priv.tensorShape !== undefined || accessType.priv.tensorDtype !== undefined)
         ) {
             type = accessType;
+        }
+    }
+    // `resid.shape` of a shaped tensor: Size[C, P, E].
+    if (
+        node.nodeType === ParseNodeType.Name &&
+        node.d.value === 'shape' &&
+        parent?.nodeType === ParseNodeType.MemberAccess &&
+        parent.d.member === node &&
+        isClassInstance(type) &&
+        type.shared.name === 'Size'
+    ) {
+        const tensorType = evaluator.getType(parent.d.leftExpr);
+        if (
+            tensorType &&
+            isClassInstance(tensorType) &&
+            ClassType.isTorchTensor(tensorType) &&
+            tensorType.priv.tensorShape !== undefined
+        ) {
+            type = ClassType.cloneForTensorShape(type, tensorType.priv.tensorShape);
         }
     }
     return limitOverloadBasedOnCall(evaluator, type, node);

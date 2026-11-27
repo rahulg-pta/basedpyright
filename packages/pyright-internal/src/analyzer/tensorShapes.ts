@@ -21,6 +21,7 @@ import {
     FunctionNode,
     IndexNode,
     ModuleNode,
+    ParamCategory,
     ParameterNode,
     ParseNode,
     ParseNodeType,
@@ -450,6 +451,12 @@ export function getListLengthText(node: ExpressionNode, context: ShapeInferenceC
     return new ShapeInference(context).iterationCount(clauses[0].d.iterableExpr);
 }
 
+// The dim of a shaped tensor that a call reads: len(rows) of a [n, T+1] tensor is n, as are
+// rows.size(0) and rows.shape[0].
+export function getDimReadBy(node: ExpressionNode, context: ShapeInferenceContext): string | undefined {
+    return new ShapeInference(context).dimReadBy(node);
+}
+
 // The type with its tensors' shapes dropped: what a list, set or dict holds, since one
 // can later hold tensors of other shapes (`xs = [a]; xs.append(b)`). Tuples keep them.
 export function removeTensorShapes(type: Type): Type {
@@ -661,6 +668,8 @@ function productDim(dims: string[]): string {
     if (dims.some(hasUnknownDim)) {
         return unknownDim;
     }
+    // A 1 changes nothing: B*T*1 is B*T.
+    dims = dims.filter((dim) => dim !== '1');
     if (dims.length === 0) {
         return '1';
     }
@@ -1344,6 +1353,16 @@ class ShapeInference {
                 const data = getArg(args, 0, 'data');
                 return data ? this.literalDataShape(data, shape.sep) : undefined;
             }
+
+            case 'new_empty':
+            case 'new_zeros':
+            case 'new_ones':
+            case 'new_full': {
+                // x.new_empty(C, n * T, E), x.new_zeros((B, T)), x.new_full((B, T), 0.0): the sizes given.
+                const size = name === 'new_full' ? getArg(args, 0, 'size') : undefined;
+                const sizes = name === 'new_full' ? (size && isSizeDisplay(size) ? size.d.items : []) : this.sizeArgs(args);
+                return sizes.length > 0 ? this.sizeDims(sizes) : undefined;
+            }
         }
 
         return undefined;
@@ -1972,6 +1991,10 @@ const classLosses = new Set(['cross_entropy', 'nll_loss']);
 // operator or an attribute of a tensor. A call's result loses any shape it got some other way
 // (a generic function returns its argument's type, but not necessarily its shape).
 export function inferTensorShape(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
+    const fieldSized = withFieldDimSizes(node, resultType, context);
+    if (fieldSized) {
+        return fieldSized;
+    }
     const joined = joinListShapes(node, resultType, context);
     if (joined) {
         return joined;
@@ -1989,7 +2012,7 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         }
     }
     if (node.nodeType === ParseNodeType.Call && returnsInferredType(node, context)) {
-        return resultType;
+        return withCallSizes(node, resultType, context);
     }
     // A method of a container of shaped tensors gives its elements: acts.get(k), parts.pop().
     if (node.nodeType === ParseNodeType.Call && node.d.leftExpr.nodeType === ParseNodeType.MemberAccess) {
@@ -2986,6 +3009,166 @@ function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInfere
     return declared === undefined || !requiresSpecialization(declared);
 }
 
+// A function's return shape in the call's terms: val_rows(B, T=T) returns long[n, T+1] in
+// val_rows's own names, and long[B, T+1] at this call; val_rows(2, T=6) gives long[2, 7].
+// An int parameter's name becomes the size passed for it (a name, a number or simple
+// arithmetic); one left to its default, or passed something else, keeps its name.
+function withCallSizes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type {
+    const calleeType = context.getType(node.d.leftExpr);
+    if (!isFunction(calleeType)) {
+        return resultType;
+    }
+    const params = calleeType.shared.parameters;
+    const inference = new ShapeInference(context);
+    const sizes = new Map<string, string>();
+    // A name two arguments give different sizes for keeps its name.
+    const conflicting = new Set<string>();
+    const bind = (name: string, size: string) => {
+        size = size.replace(/\s+/g, '');
+        if (size === name) {
+            return;
+        }
+        const bound = sizes.get(name);
+        if (bound !== undefined && bound !== size) {
+            conflicting.add(name);
+        }
+        sizes.set(name, size);
+    };
+    let positional = 0;
+    for (const arg of node.d.args) {
+        if (arg.d.argCategory !== ArgCategory.Simple) {
+            return resultType;
+        }
+        const index = arg.d.name
+            ? params.findIndex((param) => param.name === arg.d.name!.d.value)
+            : positional++;
+        const param = index >= 0 ? params[index] : undefined;
+        if (!param?.name || param.category !== ParamCategory.Simple) {
+            continue;
+        }
+        // A tensor binds its parameter's dims: idx: long[B, T] called with long[≤batch, T] is
+        // B = ≤batch.
+        const paramType = FunctionType.getParamType(calleeType, index);
+        const argType = context.getType(arg.d.valueExpr);
+        if (isClassInstance(paramType) && ClassType.isShapedArray(paramType) && paramType.priv.tensorShape !== undefined) {
+            const paramShape = parseShape(paramType.priv.tensorShape);
+            const argShape =
+                isClassInstance(argType) && ClassType.isShapedArray(argType) && argType.priv.tensorShape !== undefined
+                    ? parseShape(argType.priv.tensorShape)
+                    : undefined;
+            if (paramShape && argShape && paramShape.dims.length === argShape.dims.length) {
+                paramShape.dims.forEach((dim, position) => {
+                    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(dim) && dim !== unknownDim) {
+                        bind(dim, argShape.dims[position]);
+                    }
+                });
+            }
+            continue;
+        }
+        // An int names a size: val_rows(B, T=T).
+        const size = inference.sizeText(arg.d.valueExpr);
+        if (size !== undefined && /^[A-Za-z0-9_.+\-* ]+$/.test(size)) {
+            bind(param.name, size);
+        }
+    }
+    conflicting.forEach((name) => sizes.delete(name));
+    if (sizes.size === 0) {
+        return resultType;
+    }
+    const reshaped = withDimSizes(resultType, sizes);
+    // A class the function says it returns (`-> Cache`) is taken as written in the function's
+    // names: its fields' shapes read with these sizes (cache.logits is [≤batch, T, V]).
+    const declared = calleeType.shared.declaredReturnType;
+    return mapSubtypes(reshaped, (subtype) =>
+        isClassInstance(subtype) &&
+        !ClassType.isShapedArray(subtype) &&
+        !isTupleClass(subtype) &&
+        declared &&
+        isClass(declared) &&
+        ClassType.isSameGenericClass(subtype, declared)
+            ? ClassType.cloneForTensorDimSizes(subtype, sizes)
+            : subtype
+    );
+}
+
+// The type with its shapes' names swapped for sizes: tensors, and those in tuples, lists, dicts.
+function withDimSizes(type: Type, sizes: Map<string, string>, depth = 0): Type {
+    if (depth > 4) {
+        return type;
+    }
+    return mapSubtypes(type, (subtype) => {
+        if (!isClassInstance(subtype)) {
+            return subtype;
+        }
+        if (ClassType.isShapedArray(subtype)) {
+            if (subtype.priv.tensorShape === undefined) {
+                return subtype;
+            }
+            const shape = parseShape(subtype.priv.tensorShape);
+            if (!shape) {
+                return subtype;
+            }
+            const dims = shape.dims.map((dim) => substituteSizes(dim, sizes));
+            const text = formatShape({ dims, sep: shape.sep });
+            return text === undefined ? subtype : ClassType.cloneForTensorShape(subtype, text);
+        }
+        if (isTupleClass(subtype) && subtype.priv.tupleTypeArgs) {
+            const args = subtype.priv.tupleTypeArgs.map((arg) => ({ ...arg, type: withDimSizes(arg.type, sizes, depth + 1) }));
+            return specializeTupleClass(subtype, args);
+        }
+        if (subtype.priv.typeArgs && subtype.priv.typeArgs.length > 0 && !subtype.priv.knownEntries) {
+            const args = subtype.priv.typeArgs.map((arg) => withDimSizes(arg, sizes, depth + 1));
+            return args.every((arg, index) => arg === subtype.priv.typeArgs![index])
+                ? subtype
+                : ClassType.specialize(subtype, args);
+        }
+        return subtype;
+    });
+}
+
+// A field read off a class instance a call gave with sizes (cache.logits of
+// run_with_cache(model, x)): the field's shape with those sizes.
+function withFieldDimSizes(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    if (node.nodeType !== ParseNodeType.MemberAccess) {
+        return undefined;
+    }
+    const owner = context.getType(node.d.leftExpr);
+    if (!isClassInstance(owner) || !owner.priv.tensorDimSizes) {
+        return undefined;
+    }
+    return withDimSizes(resultType, owner.priv.tensorDimSizes);
+}
+
+// A dim with names swapped for sizes, worked out where it's a sum: T+1 with T = 6 is 7.
+function substituteSizes(dim: string, sizes: Map<string, string>): string {
+    const whole = sizes.get(dim);
+    if (whole !== undefined) {
+        return /[*/]/.test(whole) ? whole : addDims([whole]);
+    }
+    const replaceNames = (text: string) =>
+        text.replace(/[A-Za-z_][A-Za-z0-9_.]*/g, (name) => {
+            const size = sizes.get(name);
+            return size === undefined ? name : /^[A-Za-z0-9_.]+$/.test(size) ? size : `(${size})`;
+        });
+    if (/[*/≤()]/.test(dim)) {
+        return replaceNames(dim);
+    }
+    const sum = parseDimSum(dim);
+    const terms: string[] = [String(sum.constant)];
+    sum.atoms.forEach((count, atom) => {
+        const size = sizes.get(atom);
+        if (size === undefined || /[*/]/.test(size)) {
+            const text = size === undefined ? atom : `(${size})`;
+            terms.push(count === 1 ? text : count === -1 ? `-${text}` : `${count}*${text}`);
+            return;
+        }
+        const inner = parseDimSum(size);
+        inner.atoms.forEach((innerCount, innerAtom) => terms.push(`${innerCount * count}*${innerAtom}`));
+        terms.push(String(inner.constant * count));
+    });
+    return addDims(terms);
+}
+
 function removeTensorShapesInTuple(type: Type): Type {
     return mapSubtypes(type, (subtype) => {
         if (isClassInstance(subtype) && isTupleClass(subtype) && subtype.priv.tupleTypeArgs) {
@@ -3085,6 +3268,9 @@ function binaryShape(
     return rightShape ? inference.broadcastWith(rightShape, left) : undefined;
 }
 
+// Methods that make a tensor of the sizes given, whatever the source's shape.
+const newSizeMethods = new Set(['new_empty', 'new_zeros', 'new_ones', 'new_full']);
+
 function callShape(node: CallNode, inference: ShapeInference): Shape | undefined {
     const callee = node.d.leftExpr;
 
@@ -3093,7 +3279,7 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
         const shape = inference.shapeOf(callee.d.leftExpr);
         const args = getArgs(node.d.args);
         const member = callee.d.member.d.value;
-        if (!shape && args && (member === 'view' || member === 'reshape')) {
+        if (!shape && args && (member === 'view' || member === 'reshape' || newSizeMethods.has(member))) {
             // All sizes given: the source's shape isn't needed (x.view(nwin, T)).
             return inference.method({ dims: [], sep: ', ' }, member, args);
         }

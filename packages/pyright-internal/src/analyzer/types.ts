@@ -904,6 +904,11 @@ export interface ClassDetailsPriv {
     // the shape, Tensor bool[T, T]; part of the type's identity, like the shape.
     tensorDtype?: string | undefined;
 
+    // A class instance a call returned, as the function declares (`-> Cache`), with the sizes
+    // the call gave the function's dim names (B = ≤batch from idx: long[B, T]): its fields'
+    // shapes read with them, cache.logits is [≤batch, T, V].
+    tensorDimSizes?: Map<string, string> | undefined;
+
     // A callable instance's (an nn.Module's) tensor signature, from a signature comment
     // (`self.lm_head = nn.Linear(E, V)  # ([..., E]) -> [..., V]`): the text as printed.
     // A call matches its arguments' shapes against the inputs and gives the outputs. Prints
@@ -1242,6 +1247,12 @@ export namespace ClassType {
         }
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorDtype = dtype;
+        return newClassType;
+    }
+
+    export function cloneForTensorDimSizes(classType: ClassType, sizes: Map<string, string>): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorDimSizes = sizes;
         return newClassType;
     }
 

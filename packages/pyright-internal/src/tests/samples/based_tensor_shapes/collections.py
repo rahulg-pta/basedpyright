@@ -184,3 +184,78 @@ def sizes_from(W: Tensor, d: Tensor):
     reveal_type(torch.zeros(W.size(-1), len(d) - 4), expected_text="Tensor[E, N-4]")
     reveal_type(torch.zeros(len(W[0])), expected_text="Tensor[E]")
     reveal_type(torch.zeros(len([1, 2])), expected_text="Tensor[len([1,2])]")  # not a tensor: as written
+
+
+# x.new_empty(...) and friends: the sizes given, whatever x's shape (and x's dtype unless given).
+def new_of(rows: Tensor, x: Tensor, C: int, E: int):
+    # rows: long[n, T + 1]
+    T = rows.shape[1] - 1
+    reveal_type(rows.new_empty(C, len(rows) * T, E, dtype=torch.float32), expected_text="Tensor[C, n*T, E]")
+    reveal_type(rows.new_zeros((C, E)), expected_text="Tensor long[C, E]")
+    reveal_type(rows.new_full((C, 2), 0), expected_text="Tensor long[C, 2]")
+    reveal_type(x.new_empty(C, E), expected_text="Tensor[C, E]")
+
+
+# A 1 in a product changes nothing: flattening [B, T, 1] gives B*T.
+def ones(x: Tensor):
+    # x: [B, T, 1]
+    reveal_type(x.flatten(), expected_text="Tensor[B*T]")
+
+
+# A function's return shape in the call's terms: its int parameters' names become the sizes
+# passed (a name, a number, simple arithmetic); a parameter left to its default, or passed
+# anything else, keeps its name.
+def val_rows(n: int, T: int = 512) -> Tensor:
+    return torch.zeros(n, T + 1, dtype=torch.long)
+
+
+def pair(B: int, T: int):
+    x = torch.zeros(B, T)
+    return x, x[:, :-1]
+
+
+def call_sizes(B: int, T: int, bs: int, blk: int, xs: list[int]):
+    reveal_type(val_rows(B, T=T), expected_text="Tensor long[B, T+1]")
+    reveal_type(val_rows(2, T=6), expected_text="Tensor long[2, 7]")
+    reveal_type(val_rows(bs, T=blk - 1), expected_text="Tensor long[bs, blk]")
+    reveal_type(val_rows(bs * 2, T=blk), expected_text="Tensor long[bs*2, blk+1]")
+    reveal_type(val_rows(bs), expected_text="Tensor long[bs, T+1]")
+    reveal_type(val_rows(xs[0], T=blk), expected_text="Tensor long[n, blk+1]")
+    reveal_type(pair(bs, blk), expected_text="tuple[Tensor[bs, blk], Tensor[bs, blk-1]]")
+
+
+# A tensor argument binds its parameter's dims: idx: long[B, T] called with long[≤b, T] makes the
+# result's B ≤b. A class the function declares it returns (`-> Out`) reads its fields with them.
+class Out(Protocol):
+    logits: Tensor  # [B, T, V]
+    acts: list[Tensor]  # [[B, T, E]]
+
+
+def run(idx: Tensor) -> Out:
+    # idx: long[B, T]
+    ...
+
+
+
+def head(idx: Tensor):
+    # idx: long[B, T]
+    return idx.float()
+
+
+def both(x: Tensor, y: Tensor):
+    # x: [B, T]
+    # y: [B, T]
+    return x
+
+
+def bound_sizes(rows: Tensor, b: int, a: Tensor, c: Tensor):
+    # rows: long[n, T + 1]
+    # a: [P, Q]
+    # c: [R, Q]
+    x = rows[:b, :-1]
+    reveal_type(x, expected_text="Tensor long[≤b, T]")
+    reveal_type(head(x), expected_text="Tensor[≤b, T]")
+    out = run(x)
+    reveal_type(out.logits, expected_text="Tensor[≤b, T, V]")
+    reveal_type(out.acts[0], expected_text="Tensor[≤b, T, E]")
+    reveal_type(both(a, c), expected_text="Tensor[B, Q]")  # B is P and R: kept

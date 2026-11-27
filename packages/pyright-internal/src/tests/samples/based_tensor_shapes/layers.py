@@ -72,7 +72,7 @@ class Model(nn.Module):
         return self.head(self.ln(self.proj(out)))
 
 
-reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text="Tensor[B, T, V]")
+reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text="Tensor[2, 3, V]")  # B, T bound by the argument
 
 
 # Tensors made from sizes.
@@ -95,7 +95,7 @@ def pair(
     return x @ w, x
 
 
-reveal_type(pair(torch.zeros(1, 2), torch.zeros(2, 3)), expected_text="tuple[Tensor[B, V], Tensor[B, T]]")
+reveal_type(pair(torch.zeros(1, 2), torch.zeros(2, 3)), expected_text="tuple[Tensor[1, 3], Tensor[1, 2]]")  # in the call's sizes
 
 
 # A return's trailing comment shapes what it returns, as for an assignment.

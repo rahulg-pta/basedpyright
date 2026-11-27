@@ -25,7 +25,7 @@ import { SourceMapper } from '../analyzer/sourceMapper';
 import { SynthesizedTypeInfo } from '../analyzer/symbol';
 import { isBuiltInModule } from '../analyzer/typeDocStringUtils';
 import { PrintTypeOptions, TypeEvaluator, TypeResult } from '../analyzer/typeEvaluatorTypes';
-import { getTypeBeforeComment } from '../analyzer/tensorShapes';
+import { getDimReadBy, getTypeBeforeComment } from '../analyzer/tensorShapes';
 import { forEachDeclaration, getTypeOfOperatorNode } from '../analyzer/typeResultUtils';
 import { convertToInstance, doForEachSubtype, isMaybeDescriptorInstance } from '../analyzer/typeUtils';
 import {
@@ -39,6 +39,7 @@ import {
     isClassInstance,
     isFunction,
     isFunctionOrOverloaded,
+    isInstantiableClass,
     isModule,
     isParamSpec,
     isTypeVar,
@@ -53,8 +54,11 @@ import { ServiceProvider } from '../common/serviceProvider';
 import { Position, Range, TextRange } from '../common/textRange';
 import { Uri } from '../common/uri/uri';
 import {
+    ArgCategory,
     AugmentedAssignmentNode,
     BinaryOperationNode,
+    CallNode,
+    ParamCategory,
     ExpressionNode,
     FunctionNode,
     IndexNode,
@@ -74,7 +78,6 @@ import {
     getDocumentationPartsForTypeAndDeclWithSource,
     getModuleHoverText,
     getToolTipForType,
-    withCallResultShape,
     getTypeForToolTip,
     getWrappedFunctionType,
 } from './tooltipUtils';
@@ -465,6 +468,7 @@ export class HoverProvider {
                             this._addDocumentationPart(parts, infoNode, /* resolvedDecl */ undefined);
                         }
                     }
+                    this._prependCallLine(parts, infoNode);
                     break;
                 }
                 case ParseNodeType.String: {
@@ -775,6 +779,10 @@ export class HoverProvider {
                     break;
                 }
 
+                if (this._addProtocolFields(node, parts, resolvedDecl)) {
+                    return;
+                }
+
                 if (this._addConstructorSignatureAndDocumentation(node, parts, resolvedDecl)) {
                     return;
                 }
@@ -806,10 +814,6 @@ export class HoverProvider {
                     }
                 }
 
-                // In a call whose result has a worked-out tensor shape, show it as the return type.
-                if (isFunction(type)) {
-                    type = withCallResultShape(this._evaluator, type, node);
-                }
                 const signatureString = getToolTipForType(
                     type,
                     label,
@@ -941,6 +945,125 @@ export class HoverProvider {
                 return;
         }
         this._addResultsPart(parts, line, /* python */ true);
+    }
+
+    // `(call) Tensor[C, V].softmax(-1) -> Tensor[C, V]` on top of the hover of a called function,
+    // method or module: the arguments as passed (a tensor as its type), and what this call gives.
+    // Only for calls with a shaped tensor or a size read off one (`len(rows) -> n`) in them; the
+    // def below stays the function's own signature.
+    private _prependCallLine(parts: HoverTextPart[], node: NameNode) {
+        const call = ParseTreeUtils.getCallForName(node);
+        if (!call || !this._parseResults || parts.length === 0) {
+            return;
+        }
+        const calleeType = this._evaluator.getType(call.d.leftExpr);
+        if (!calleeType || isInstantiableClass(calleeType)) {
+            return;
+        }
+        const getType = (expr: ExpressionNode) => this._evaluator.getType(expr);
+        const text = (expr: ParseNode) =>
+            this._parseResults!.text.slice(expr.start, TextRange.getEnd(expr)).replace(/\s+/g, ' ').trim();
+        let hasShapes = false;
+        const show = (expr: ExpressionNode): string => {
+            // A list or tuple written in the call shows each element: [Tensor[1], Tensor[C-1]]
+            // (the list's own type, list[Tensor], has dropped their shapes).
+            if (
+                (expr.nodeType === ParseNodeType.List || expr.nodeType === ParseNodeType.Tuple) &&
+                expr.d.items.length > 0 &&
+                expr.d.items.every((item) => item.nodeType !== ParseNodeType.Comprehension)
+            ) {
+                const items = expr.d.items.map((item) => show(item));
+                if (expr.nodeType === ParseNodeType.List) {
+                    return `[${items.join(', ')}]`;
+                }
+                return items.length === 1 ? `(${items[0]},)` : `(${items.join(', ')})`;
+            }
+            const type = getTypeBeforeComment(expr, getType);
+            if (type && mentionsTensorShape(type)) {
+                hasShapes = true;
+                return this._evaluator.printType(type);
+            }
+            return text(expr);
+        };
+        const callee = call.d.leftExpr;
+        const calleeText =
+            callee.nodeType === ParseNodeType.MemberAccess
+                ? `${show(callee.d.leftExpr)}.${callee.d.member.d.value}`
+                : text(callee);
+        const args = call.d.args.map((arg) => {
+            const prefix =
+                arg.d.argCategory === ArgCategory.UnpackedList
+                    ? '*'
+                    : arg.d.argCategory === ArgCategory.UnpackedDictionary
+                    ? '**'
+                    : arg.d.name
+                    ? `${arg.d.name.d.value}=`
+                    : '';
+            return prefix + show(arg.d.valueExpr);
+        });
+        const dim = getDimReadBy(call, { getType: (expr) => getType(expr) ?? UnknownType.create() });
+        const resultType = getTypeBeforeComment(call, getType);
+        let result: string;
+        if (dim !== undefined) {
+            hasShapes = true;
+            result = dim;
+        } else if (resultType && mentionsTensorShape(resultType)) {
+            hasShapes = true;
+            result = this._evaluator.printType(resultType);
+        } else {
+            result = resultType ? this._evaluator.printType(resultType) : 'Unknown';
+        }
+        if (!hasShapes) {
+            return;
+        }
+        // One parameter per line, as in the def below, when the call fills more than one (as the
+        // def wraps when it has more than one), or when it's wider than the hover (80) so the
+        // hover would break a shape. What fills `*size` is one parameter: `C, -1, -1, -1`.
+        const oneLine = `(call) ${calleeText}(${args.join(', ')}) -> ${result}`;
+        const lines = this._groupArgsByParam(call, args);
+        const line =
+            lines.length > 1 || (oneLine.length > 80 && lines.length > 0)
+                ? `(call) ${calleeText}(\n${lines.map((arg) => `    ${arg}`).join(',\n')}\n) -> ${result}`
+                : oneLine;
+        parts.unshift(
+            { python: true, text: line },
+            { text: '\n\n---\n' }
+        );
+    }
+
+    // The call's arguments as written, one entry per parameter they fill: the positional ones
+    // past the plain parameters all go to `*args`. One per argument when the callee isn't a
+    // single function.
+    private _groupArgsByParam(call: CallNode, args: string[]): string[] {
+        // An overloaded callee (torch's expand) uses the overload this call matched.
+        const used = this._evaluator.getTypeResult(call)?.overloadsUsedForCall;
+        const calleeType = used?.length === 1 ? used[0] : this._evaluator.getType(call.d.leftExpr);
+        if (!calleeType || !isFunction(calleeType)) {
+            return args;
+        }
+        const params = calleeType.shared.parameters;
+        const groups: string[][] = [];
+        let paramIndex = 0;
+        let starGroup: string[] | undefined;
+        call.d.args.forEach((arg, index) => {
+            if (arg.d.name || arg.d.argCategory !== ArgCategory.Simple) {
+                groups.push([args[index]]);
+                return;
+            }
+            if (starGroup) {
+                starGroup.push(args[index]);
+                return;
+            }
+            const param = params[paramIndex];
+            if (param?.category === ParamCategory.ArgsList && param.name) {
+                starGroup = [args[index]];
+                groups.push(starGroup);
+                return;
+            }
+            paramIndex++;
+            groups.push([args[index]]);
+        });
+        return groups.map((group) => group.join(', '));
     }
 
     // For the literal key of user['name'], where user is a frozendict with known
@@ -1090,6 +1213,38 @@ export class HoverProvider {
         });
     }
 
+    // A Protocol of your own lists its fields, as a dataclass's hover lists its constructor's,
+    // with the shapes of their comments:
+    //     class LensStats(Protocol):
+    //         names: list[str]
+    //         agree: Tensor[C]
+    private _addProtocolFields(node: NameNode, parts: HoverTextPart[], declaration: Declaration): boolean {
+        if (declaration.type !== DeclarationType.Class || declaration.uri.hasExtension('.pyi')) {
+            return false;
+        }
+        const classType = this._evaluator.getTypeOfClass(declaration.node)?.classType;
+        if (!classType || !ClassType.isProtocolClass(classType)) {
+            return false;
+        }
+        const fields: string[] = [];
+        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+            if (symbol.isIgnoredForProtocolMatch() || name.startsWith('__')) {
+                return;
+            }
+            const decls = symbol.getDeclarations();
+            if (decls.length === 0 || decls.some((decl) => decl.type !== DeclarationType.Variable)) {
+                return;
+            }
+            fields.push(`    ${name}: ${this._evaluator.printType(this._evaluator.getEffectiveTypeOfSymbol(symbol))}`);
+        });
+        if (fields.length === 0) {
+            return false;
+        }
+        this._addResultsPart(parts, [`class ${classType.shared.name}(Protocol):`, ...fields].join('\n'), /* python */ true);
+        this._addDocumentationPart(parts, node, declaration);
+        return true;
+    }
+
     private _addConstructorSignatureAndDocumentation(node: NameNode, parts: HoverTextPart[], declaration: Declaration) {
         const result = getClassAndConstructorTypes(node, this._evaluator, /* includeUncalled */ true);
         if (!result) {
@@ -1193,4 +1348,31 @@ export class HoverProvider {
             parts.push({ text: '\n\n---\n' });
         }
     }
+}
+
+// Whether a type has a tensor or array with a shape or dtype in it: Tensor[B, T],
+// list[Tensor[C]], tuple[Tensor long[B, T], ...].
+function mentionsTensorShape(type: Type, depth = 0): boolean {
+    if (depth > 4) {
+        return false;
+    }
+    let found = false;
+    doForEachSubtype(type, (subtype) => {
+        if (found || !isClassInstance(subtype)) {
+            return;
+        }
+        if (
+            ClassType.isShapedArray(subtype) &&
+            (subtype.priv.tensorShape !== undefined || subtype.priv.tensorDtype !== undefined)
+        ) {
+            found = true;
+            return;
+        }
+        const inner = [
+            ...(subtype.priv.tupleTypeArgs?.map((arg) => arg.type) ?? []),
+            ...(subtype.priv.typeArgs ?? []),
+        ];
+        found = inner.some((arg) => mentionsTensorShape(arg, depth + 1));
+    });
+    return found;
 }
