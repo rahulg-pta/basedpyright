@@ -500,6 +500,11 @@
       "title": "Controls reporting of tensor shape comments that the checker works out anyway",
       "default": "none"
     },
+    "reportShapeCommentStyle": {
+      "$ref": "#/definitions/diagnostic",
+      "title": "Controls reporting of tensor shape comments written in the other style than shapeSeparator",
+      "default": "none"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/diagnostic",
       "title": "Controls reporting of '# type: ignore' comments that have no effect'",
@@ -943,6 +948,9 @@
     "reportRedundantShapeComment": {
       "$ref": "#/definitions/reportRedundantShapeComment"
     },
+    "reportShapeCommentStyle": {
+      "$ref": "#/definitions/reportShapeCommentStyle"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"
     },
@@ -1040,6 +1048,11 @@
         "pattern": "^(.*)$",
         "default": []
       }
+    },
+    "shapeSeparator": {
+      "type": "string",
+      "title": "How tensor shapes print: \"comma\" ([B, T]) or \"space\" ([B T]). Without it, no shapes are shown.",
+      "enum": ["comma", "space"]
     },
     "dims": {
       "type": "object",
@@ -1336,6 +1349,9 @@
           },
           "reportRedundantShapeComment": {
             "$ref": "#/definitions/reportRedundantShapeComment"
+          },
+          "reportShapeCommentStyle": {
+            "$ref": "#/definitions/reportShapeCommentStyle"
           },
           "reportUnnecessaryTypeIgnoreComment": {
             "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"

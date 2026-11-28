@@ -216,7 +216,7 @@ def pair(B: int, T: int):
 
 def call_sizes(B: int, T: int, bs: int, blk: int, xs: list[int]):
     reveal_type(val_rows(B, T=T), expected_text="Tensor long[B, T+1]")
-    reveal_type(val_rows(2, T=6), expected_text="Tensor long[2, 7]")
+    reveal_type(val_rows(2, T=6), expected_text="Tensor long[n, T+1]")  # numbers: the names stay
     reveal_type(val_rows(bs, T=blk - 1), expected_text="Tensor long[bs, blk]")
     reveal_type(val_rows(bs * 2, T=blk), expected_text="Tensor long[bs*2, blk+1]")
     reveal_type(val_rows(bs), expected_text="Tensor long[bs, T+1]")

@@ -1174,6 +1174,7 @@
         },
         "recursiveDefinition": "Type of \"{name}\" could not be determined because it refers to itself",
         "redundantShapeComment": "Shape comment \"{shape}\" can be removed: the shape is worked out without it",
+        "shapeCommentStyle": "Shape comment \"{shape}\" is in the other style: shapeSeparator is \"{separator}\"",
         "relativeImportNotAllowed": {
             "message": "Relative imports cannot be used with \"import .a\" form; use \"from . import a\" instead",
             "comment": "{Locked='import .a','from . import a'}"

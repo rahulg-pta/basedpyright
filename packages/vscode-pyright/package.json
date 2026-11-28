@@ -1561,6 +1561,23 @@
                                 false
                             ]
                         },
+                        "reportShapeCommentStyle": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ],
+                            "description": "Diagnostics for tensor shape comments written in the other style than shapeSeparator.",
+                            "default": "none",
+                            "enum": [
+                                "none",
+                                "hint",
+                                "information",
+                                "warning",
+                                "error",
+                                true,
+                                false
+                            ]
+                        },
                         "reportUnnecessaryTypeIgnoreComment": {
                             "type": [
                                 "string",

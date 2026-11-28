@@ -46,6 +46,8 @@ The following settings control the *environment* in which basedpyright will chec
 
 - <a name="allowedUntypedLibraries"></a> **allowedUntypedLibraries** [array of strings, optional]: Suppress issues related to unknown types when functions and classes are imported from certain modules. This affects the rules [`reportUnknownVariableType`](#reportUnknownVariableType), [`reportUnknownMemberType`](#reportUnknownMemberType), and [`reportMissingTypeStubs`](#reportMissingTypeStubs). The option name should be a list of module names, for example, `["library", "module.submodule"]`. By default, no modules are configured.
 
+- <a name="shapeSeparator"></a> **shapeSeparator** [string, optional]: How tensor shapes print: `"comma"` (`Tensor[B, T]`) or `"space"` (`Tensor[B T]`). Shape comments are read in either style. Without this setting no shapes, dtypes or layer signatures are shown. [`reportShapeCommentStyle`](#reportShapeCommentStyle) reports comments written in the other style.
+
 - <a name="baselineFile"></a> **baselineFile** [path, optional]: Path to a baseline file that contains a list of diagnostics that should be ignored. defaults to `./.basedpyright/baseline.json`. [more info](../benefits-over-pyright/baseline.md)
 
 ### Discouraged settings
@@ -277,6 +279,8 @@ The following settings allow more fine grained control over the **typeCheckingMo
 - <a name="reportUnusedExpression"></a> **reportUnusedExpression** [boolean or string, optional]: Generate or suppress diagnostics for simple expressions whose results are not used in any way.
 
 - <a name="reportRedundantShapeComment"></a> **reportRedundantShapeComment** [boolean or string, optional]: Generate or suppress diagnostics for trailing tensor shape comments (`x = f()  # [B, T]`) whose shape the checker works out without them. The default value for this setting is `"none"`.
+
+- <a name="reportShapeCommentStyle"></a> **reportShapeCommentStyle** [boolean or string, optional]: Generate or suppress diagnostics for tensor shape comments written in the other style than [`shapeSeparator`](#shapeSeparator) (`[B, T]` in a `"space"` project, `[B T]` in a `"comma"` project). The default value for this setting is `"none"`.
 
 - <a name="reportUnnecessaryTypeIgnoreComment"></a> **reportUnnecessaryTypeIgnoreComment** [boolean or string, optional]: Generate or suppress diagnostics for a `# type: ignore` or `# pyright: ignore` comment that would have no effect if removed.
 

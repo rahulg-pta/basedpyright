@@ -2239,6 +2239,11 @@ export class Parser {
         if (outLine) {
             functionNode.d.outLine = outLine;
         }
+        const regionEnd = this._getLeadingRegionEnd(suite);
+        const regionText = this._fileContents!.slice(suite.start, regionEnd);
+        if (/[\[({]/.test(regionText)) {
+            functionNode.d.leadingRegion = { start: suite.start, text: regionText };
+        }
         const returnShapeComment = this._getLineEndShapeComment(suite.start + 1, /* allowComma */ false);
         if (returnShapeComment) {
             functionNode.d.returnShapeComment = returnShapeComment;

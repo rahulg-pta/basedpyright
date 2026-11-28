@@ -35,7 +35,8 @@ import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
 import { ClassType, FunctionType, OverloadedType, Type, isAnyOrUnknown, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
-import { isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
+import { doForEachSubtype, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
+import { Shape, ShapeSeparator, parseShape, restyleShape, splitTopLevel } from './shapeText';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
 // (`# []` is a 0-d tensor: an editor types the closing bracket for you, so an empty pair
@@ -469,64 +470,13 @@ export function removeTensorShapes(type: Type): Type {
 
 // ---------------------------------------------------------------------------------------
 // Working shapes out. A shape's text is split into dims ("C, B, T, V" or "C B T V"); the
-// operations below compute the result's dims and print them in the same style. Dim sizes
+// operations below compute the result's dims. They print in the project's style
+// (`shapeSeparator`, see typePrinter), whatever style they were written or worked out in. Dim sizes
 // add and subtract (T+1 sliced by :-1 is T), anything else is kept as text. Whatever isn't
 // handled gives a plain Tensor.
 
-interface Shape {
-    dims: string[];
-    sep: string | undefined;
-}
-
 const maxDims = 12;
 const maxDimLength = 40;
-
-function splitTopLevel(text: string, isSplit: (char: string) => boolean): string[] {
-    const parts: string[] = [];
-    let depth = 0;
-    let current = '';
-    for (const char of text) {
-        if (char === '(' || char === '[' || char === '{') {
-            depth++;
-        } else if (char === ')' || char === ']' || char === '}') {
-            depth--;
-        }
-        if (depth === 0 && isSplit(char)) {
-            parts.push(current);
-            current = '';
-        } else {
-            current += char;
-        }
-    }
-    parts.push(current);
-    return parts;
-}
-
-function parseShape(text: string): Shape | undefined {
-    const trimmed = text.trim();
-    if (trimmed === '') {
-        return { dims: [], sep: undefined };
-    }
-    if (splitTopLevel(trimmed, (char) => char === ',').length > 1) {
-        const dims = splitTopLevel(trimmed, (char) => char === ',').map((dim) => dim.trim());
-        if (dims.some((dim) => dim === '')) {
-            return undefined;
-        }
-        return { dims, sep: ', ' };
-    }
-    // Space-separated: "C B T V". Operators with spaces around them ("T + 1") stay in one dim.
-    const tokens = splitTopLevel(trimmed, (char) => /\s/.test(char)).filter((token) => token !== '');
-    const dims: string[] = [];
-    const isOperator = (char: string) => '+-*/'.includes(char);
-    for (const token of tokens) {
-        if (dims.length > 0 && (isOperator(token[0]) || isOperator(dims[dims.length - 1].slice(-1)))) {
-            dims[dims.length - 1] += token;
-        } else {
-            dims.push(token);
-        }
-    }
-    return { dims, sep: dims.length > 1 ? ' ' : undefined };
-}
 
 function formatShape(shape: Shape): string | undefined {
     if (shape.dims.length > maxDims || shape.dims.some((dim) => dim.length > maxDimLength)) {
@@ -3106,9 +3056,32 @@ function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInfere
 // val_rows's own names, and long[B, T+1] at this call; val_rows(2, T=6) gives long[2, 7].
 // An int parameter's name becomes the size passed for it (a name, a number or simple
 // arithmetic); one left to its default, or passed something else, keeps its name.
+// What a call's parameters were bound to, for the hover's call line (`# B=2, T=8`,
+// `# batch is n`): every
+// binding, also the numbers that aren't put into the result.
+const callBindings = new WeakMap<CallNode, string[]>();
+
+export function getCallBindings(node: CallNode): string[] | undefined {
+    return callBindings.get(node);
+}
+
+// Names beat numbers: a size that's a name (B, ≤batch, T+1) replaces the callee's name in the
+// result, since it means more where the call is; a number (2) or `_` doesn't: the result keeps
+// the callee's name, and the call line shows what it was bound to.
+function isNamedSize(size: string): boolean {
+    return /[A-Za-z]/.test(size) && !hasUnknownDim(size);
+}
+
 function withCallSizes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type {
-    const calleeType = context.getType(node.d.leftExpr);
-    if (!isFunction(calleeType)) {
+    callBindings.delete(node);
+    const callee = context.getType(node.d.leftExpr);
+    // A module's call runs its forward (gpt(tokens) binds forward's idx: long[B, T]).
+    let calleeType: FunctionType | undefined = isFunction(callee) ? callee : undefined;
+    if (!calleeType && isClassInstance(callee) && !ClassType.isShapedArray(callee)) {
+        const forward = context.getTorchModuleForward?.(node.d.leftExpr, callee);
+        calleeType = forward && isFunction(forward) ? forward : undefined;
+    }
+    if (!calleeType) {
         return resultType;
     }
     const params = calleeType.shared.parameters;
@@ -3165,6 +3138,23 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
         }
     }
     conflicting.forEach((name) => sizes.delete(name));
+    // Shown: the bindings of names the result's shapes use (an int parameter the result doesn't
+    // mention, batch_size=n, says nothing about it).
+    const used = new Set(shapeTextsOf(resultType).flatMap((text) => text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []));
+    const shown = [...sizes.entries()].filter(([name, size]) => used.has(name) && !hasUnknownDim(size));
+    if (shown.length > 0) {
+        // A number is the name's value (B=2, the name stays in the shape); a name replaced the
+        // callee's, so it leads, as the shape shows it: `batch is n`.
+        callBindings.set(
+            node,
+            shown.map(([name, size]) => (isNamedSize(size) ? `${size} is ${name}` : `${name}=${size}`))
+        );
+    }
+    for (const [name, size] of [...sizes.entries()]) {
+        if (!isNamedSize(size)) {
+            sizes.delete(name);
+        }
+    }
     if (sizes.size === 0) {
         return resultType;
     }
@@ -3182,6 +3172,29 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
             ? ClassType.cloneForTensorDimSizes(subtype, sizes)
             : subtype
     );
+}
+
+// The shapes in a type: a tensor's, and those in tuples, lists, dicts.
+function shapeTextsOf(type: Type, depth = 0): string[] {
+    if (depth > 4) {
+        return [];
+    }
+    const texts: string[] = [];
+    doForEachSubtype(type, (subtype) => {
+        if (!isClassInstance(subtype)) {
+            return;
+        }
+        if (ClassType.isShapedArray(subtype)) {
+            if (subtype.priv.tensorShape !== undefined) {
+                texts.push(subtype.priv.tensorShape);
+            }
+        } else if (isTupleClass(subtype) && subtype.priv.tupleTypeArgs) {
+            subtype.priv.tupleTypeArgs.forEach((arg) => texts.push(...shapeTextsOf(arg.type, depth + 1)));
+        } else {
+            subtype.priv.typeArgs?.forEach((arg) => texts.push(...shapeTextsOf(arg, depth + 1)));
+        }
+    });
+    return texts;
 }
 
 // The type with its shapes' names swapped for sizes: tensors, and those in tuples, lists, dicts.
@@ -3386,6 +3399,17 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
         const pattern = args ? inference.strOf(getArg(args, 1, 'pattern')) : undefined;
         const shape = tensor ? inference.shapeOf(tensor) : undefined;
         return args && pattern !== undefined && shape ? rearrangeShape(shape, pattern, args, inference, derivedDims(node)) : undefined;
+    }
+
+    // einops: einsum(q, k, "b nh t dh, b nh s dh -> b nh t s"), the pattern last.
+    if (getCalleeFullName(node, inference) === 'einops.einops.einsum') {
+        const args = getArgs(node.d.args);
+        if (!args || args.keywords.size > 0 || args.positional.length < 2) {
+            return undefined;
+        }
+        const pattern = inference.strOf(args.positional[args.positional.length - 1]);
+        const shapes = args.positional.slice(0, -1).map((tensor) => inference.shapeOf(tensor));
+        return pattern !== undefined ? einsumShape(shapes, pattern) : undefined;
     }
 
     // A torch function: torch.exp(x), F.softmax(x, -1), torch.cat([...]).
@@ -3661,6 +3685,75 @@ function rearrangeShape(
     return { dims, sep: shape.sep };
 }
 
+// einops.einsum. Each input's names take its dims by position, whatever they're called
+// (`b nh t dh` on [B, nh, T, dh]); a name in several inputs gets the dims together the way
+// broadcasting does (1 or `_` against B is B), or the first input's dim when they disagree
+// (E against n_embed is the same size written two ways). `...` is the inputs' leftover dims
+// broadcast together. einops itself refuses groups, so they give no shape here either. An
+// input without a shape binds nothing, so the result has one only if the others bind all its names.
+function einsumShape(shapes: (Shape | undefined)[], pattern: string): Shape | undefined {
+    const sides = pattern.split('->');
+    if (sides.length !== 2) {
+        return undefined;
+    }
+    const inputs = sides[0].split(',').map(parsePatternSide);
+    const output = parsePatternSide(sides[1]);
+    if (!output || inputs.length !== shapes.length || inputs.some((items) => !items)) {
+        return undefined;
+    }
+    if ([...inputs, output].some((items) => items!.some((item) => item.kind === 'group'))) {
+        return undefined;
+    }
+
+    const bound = new Map<string, string>();
+    const rests: Shape[] = [];
+    let ellipsis = false;
+    for (let i = 0; i < shapes.length; i++) {
+        const items = inputs[i]!;
+        const shape = shapes[i];
+        const ellipsisCount = items.filter((item) => item.kind === 'ellipsis').length;
+        ellipsis ||= ellipsisCount > 0;
+        if (!shape) {
+            continue;
+        }
+        const named = items.length - ellipsisCount;
+        if (ellipsisCount > 1 || (ellipsisCount === 0 ? named !== shape.dims.length : named > shape.dims.length)) {
+            return undefined;
+        }
+        let position = 0;
+        for (const item of items) {
+            if (item.kind === 'ellipsis') {
+                const count = shape.dims.length - named;
+                rests.push({ dims: shape.dims.slice(position, position + count), sep: shape.sep });
+                position += count;
+            } else if (item.kind === 'name') {
+                const dim = shape.dims[position++];
+                const seen = bound.get(item.name);
+                const joined = seen === undefined ? dim : broadcastShapes([{ dims: [seen], sep: undefined }, { dims: [dim], sep: undefined }])?.dims[0];
+                bound.set(item.name, joined ?? seen!);
+            }
+        }
+    }
+
+    const dims: string[] = [];
+    for (const item of output) {
+        if (item.kind === 'ellipsis') {
+            const rest = ellipsis && rests.length > 0 ? broadcastShapes(rests) : undefined;
+            if (!rest) {
+                return undefined;
+            }
+            dims.push(...rest.dims);
+        } else if (item.kind === 'name') {
+            const dim = bound.get(item.name);
+            if (dim === undefined) {
+                return undefined;
+            }
+            dims.push(dim);
+        }
+    }
+    return { dims, sep: shapes.find((shape) => shape?.sep)?.sep ?? ', ' };
+}
+
 // The function's name when the callee is a function from torch (torch.exp, F.softmax).
 function getTorchFunctionName(node: CallNode, inference: ShapeInference): string | undefined {
     const fullName = getCalleeFullName(node, inference);
@@ -3690,10 +3783,15 @@ interface TensorText {
     dtype?: string | undefined;
 }
 
+// While markers are written, the project's shape style, so a marker shows what the hover shows.
+let markerSeparator: ShapeSeparator | undefined;
+
 function tensorTextOf(type: Type | undefined): TensorText | undefined {
-    return type && isClassInstance(type) && type.priv.tensorShape !== undefined
-        ? { shape: type.priv.tensorShape, dtype: type.priv.tensorDtype }
-        : undefined;
+    if (!type || !isClassInstance(type) || type.priv.tensorShape === undefined) {
+        return undefined;
+    }
+    const shape = markerSeparator ? restyleShape(type.priv.tensorShape, markerSeparator) : type.priv.tensorShape;
+    return { shape, dtype: type.priv.tensorDtype };
 }
 
 function writeTensorText(text: TensorText | undefined): string {
@@ -3781,7 +3879,24 @@ function valueTexts(expr: ExpressionNode, type: Type | undefined): (string | und
     return [specTextOf(type)];
 }
 
-export function getShapeMarkers(parseTree: ModuleNode, getType: (node: ExpressionNode) => Type | undefined): ShapeMarker[] {
+// In the project's shape style (`shapeSeparator`); without one, no markers.
+export function getShapeMarkers(
+    parseTree: ModuleNode,
+    getType: (node: ExpressionNode) => Type | undefined,
+    separator: ShapeSeparator | undefined
+): ShapeMarker[] {
+    if (!separator) {
+        return [];
+    }
+    markerSeparator = separator;
+    try {
+        return getShapeMarkersInStyle(parseTree, getType);
+    } finally {
+        markerSeparator = undefined;
+    }
+}
+
+function getShapeMarkersInStyle(parseTree: ModuleNode, getType: (node: ExpressionNode) => Type | undefined): ShapeMarker[] {
     const markers: ShapeMarker[] = [];
 
     const visit = (node: ParseNode) => {
@@ -4219,4 +4334,92 @@ function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {
     } else {
         targets.push(node);
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Shape comments written in the other style than the project's (`shapeSeparator`): `[B, T]` in
+// a "space" project, `[B T]` in a "comma" project. Every kind of shape comment: trailing ones
+// (assignments, annotations, arguments, parameters, returns, a def's return), and the shape
+// lines at the top of a function (`x: [B, T]`, `out: [B, T]` in its docstring or comments).
+// A shape of 0 or 1 dims has no style.
+
+export interface ShapeStyleMismatch {
+    start: number;
+    end: number;
+
+    // The comment as written.
+    shape: string;
+}
+
+function specShapes(spec: ShapeSpec): string[] {
+    switch (spec.kind) {
+        case 'tensor':
+            return [spec.shape];
+        case 'list':
+            return specShapes(spec.element);
+        case 'dict':
+            return specShapes(spec.value);
+        case 'tuple':
+            return spec.items.flatMap(specShapes);
+        case 'signature':
+            return [...spec.inputs, ...spec.outputs];
+    }
+}
+
+function isOtherStyle(shapes: string[], separator: ShapeSeparator): boolean {
+    const other = separator === 'space' ? ', ' : ' ';
+    return shapes.some((shape) => parseShape(shape)?.sep === other);
+}
+
+export function getShapeStyleMismatches(parseTree: ModuleNode, separator: ShapeSeparator): ShapeStyleMismatch[] {
+    const found: ShapeStyleMismatch[] = [];
+    const seen = new Set<number>();
+    const add = (start: number, end: number, shape: string) => {
+        if (!seen.has(start)) {
+            seen.add(start);
+            found.push({ start, end, shape });
+        }
+    };
+
+    const visit = (node: ParseNode) => {
+        const comment =
+            node.nodeType === ParseNodeType.Assignment ||
+            node.nodeType === ParseNodeType.TypeAnnotation ||
+            node.nodeType === ParseNodeType.Argument ||
+            node.nodeType === ParseNodeType.Return ||
+            node.nodeType === ParseNodeType.Parameter
+                ? node.d.shapeComment
+                : node.nodeType === ParseNodeType.Function
+                ? node.d.returnShapeComment
+                : undefined;
+        if (
+            comment &&
+            !isShapeMarker(comment) &&
+            comment.commentStart !== undefined &&
+            comment.commentEnd !== undefined &&
+            isOtherStyle(comment.specs.flatMap(specShapes), separator)
+        ) {
+            add(comment.commentStart, comment.commentEnd, ShapeComment.writeSpecs(comment));
+        }
+        if (node.nodeType === ParseNodeType.Function && node.d.leadingRegion) {
+            let offset = node.d.leadingRegion.start;
+            for (const line of node.d.leadingRegion.text.split(/(?<=\n)/)) {
+                // `x: [B, T]`, `out: x, y [B, T]`, `# x: long[B, T]`.
+                const match = line.match(/^(\s*(?:#\s*)?[A-Za-z_][A-Za-z0-9_]*\s*:\s*)([^\r\n]*)/);
+                const rest = match?.[2] ?? '';
+                const index = match ? ShapeComment.search(rest) : -1;
+                if (match && index >= 0 && !/[\[\]]/.test(rest.slice(0, index))) {
+                    const parsed = ShapeComment.parse(rest.slice(index));
+                    if (parsed && parsed.shape !== '?' && isOtherStyle(parsed.specs.flatMap(specShapes), separator)) {
+                        const start = offset + match[1].length + index;
+                        add(start, start + parsed.length, rest.slice(index, index + parsed.length));
+                    }
+                }
+                offset += line.length;
+            }
+        }
+        getChildNodes(node).forEach((child) => child && visit(child));
+    };
+    visit(parseTree);
+    return found;
 }

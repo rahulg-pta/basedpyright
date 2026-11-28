@@ -376,6 +376,7 @@ test('frozendict from the frozendict package', () => {
 
 test('torch nn.ModuleDict with literal keys', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_moduledict'));
     const analysisResults = typeAnalyzeSampleFiles(['based_moduledict/sample.py'], configOptions);
@@ -384,6 +385,7 @@ test('torch nn.ModuleDict with literal keys', () => {
 
 test('calling a torch nn.Module checks the call against its forward', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_moduledict'));
     const analysisResults = typeAnalyzeSampleFiles(['based_moduledict/module_call.py'], configOptions);
@@ -392,6 +394,7 @@ test('calling a torch nn.Module checks the call against its forward', () => {
 
 test('a shape comment gives tensors a shape: x = f()  # [B T]', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_moduledict'));
     const analysisResults = typeAnalyzeSampleFiles(['based_moduledict/tensor_shapes.py'], configOptions);
@@ -400,6 +403,7 @@ test('a shape comment gives tensors a shape: x = f()  # [B T]', () => {
 
 test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:]', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/sample.py'], configOptions);
@@ -408,6 +412,7 @@ test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:
 
 test('tensor shapes through layers, from sizes and through einops', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/layers.py'], configOptions);
@@ -416,6 +421,7 @@ test('tensor shapes through layers, from sizes and through einops', () => {
 
 test('project dims ([tool.basedpyright.dims]) name sizes in every file; a docstring `dims:` overrides them', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     configOptions.diagnosticRuleSet.dims = {
@@ -432,6 +438,7 @@ test('project dims ([tool.basedpyright.dims]) name sizes in every file; a docstr
 
 test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool[T, T])', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/dtypes.py'], configOptions);
@@ -440,6 +447,7 @@ test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool
 
 test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/numpy_arrays.py'], configOptions);
@@ -448,14 +456,51 @@ test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', ()
 
 test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/collections.py'], configOptions);
     validateResults(analysisResults, 0);
 });
 
+test('shapeSeparator "space": every shape prints with spaces; reportShapeCommentStyle finds comments with commas', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'space';
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+
+    // Off by default.
+    const offResults = typeAnalyzeSampleFiles(['based_tensor_shapes/shape_style.py'], configOptions);
+    validateResults(offResults, 0);
+    assert.deepStrictEqual(
+        offResults[0].infos.filter((info) => info.getRule() === DiagnosticRule.reportShapeCommentStyle),
+        []
+    );
+
+    configOptions.diagnosticRuleSet.reportShapeCommentStyle = 'information';
+    const results = typeAnalyzeSampleFiles(['based_tensor_shapes/shape_style.py'], configOptions);
+    const lines = results[0].infos
+        .filter((info) => info.getRule() === DiagnosticRule.reportShapeCommentStyle)
+        .map((info) => `${info.range.start.line + 1}:${info.range.start.character}-${info.range.end.character} ${info.message}`);
+    assert.deepStrictEqual(lines, [
+        '9:15-23 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"',
+        '13:36-52 Shape comment "long[B, T + 1]" is in the other style: shapeSeparator is "space"',
+        '22:15-34 Shape comment "[B T D], [B, T]" is in the other style: shapeSeparator is "space"', // one element is enough
+        '31:22-30 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a parameter's comment
+        '34:9-15 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a docstring's `out:` line
+        '40:9-15 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a top comment line
+    ]);
+});
+
+test('without shapeSeparator the fork shows no shapes', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const results = typeAnalyzeSampleFiles(['based_tensor_shapes/no_shape_style.py'], configOptions);
+    validateResults(results, 0);
+});
+
 test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
     const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
 
     // Off by default.

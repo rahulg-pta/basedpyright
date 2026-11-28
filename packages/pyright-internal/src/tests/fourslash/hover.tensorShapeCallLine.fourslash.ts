@@ -1,5 +1,10 @@
 /// <reference path="typings/fourslash.d.ts" />
 
+// @filename: pyrightconfig.json
+//// {
+////   "shapeSeparator": "comma"
+//// }
+
 // @filename: torch/__init__.pyi
 //// from typing import overload
 //// class Size(tuple[int, ...]): ...
@@ -13,6 +18,7 @@
 ////     def expand(self, *size: int, implicit: bool = False) -> Tensor: ...
 //// def stack(tensors: list[Tensor], dim: int = 0) -> Tensor: ...
 //// def cat(tensors: list[Tensor], dim: int = 0) -> Tensor: ...
+//// def zeros(*size: int) -> Tensor: ...
 
 // @filename: test.py
 //// from typing import Protocol
@@ -43,8 +49,22 @@
 //// def batches(d: Tensor, *, batch_size: int, block_size: int) -> Tensor:
 ////     # d: long[N]
 ////     return d
+////
+//// def scores(idx: Tensor) -> Tensor:  # [B, T, V]
+////     # idx: [B, T]
+////     return idx
+////
+//// a = [|/*bound*/scores|](torch.zeros(2, 3))
+////
+//// def named(h: Tensor):
+////     # h: [N, 3]
+////     c = [|/*renamed*/scores|](h)
 
 helper.verifyHover('markdown', {
+    // Names beat numbers: the result keeps the callee's names, the call line shows what they were bound to.
+    // A name replaces the callee's and leads (it's the one in the shape); a number is a value.
+    renamed: '```python\n(call) scores(Tensor[N, 3]) -> Tensor[N, T, V]  # N is B, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
+    bound: '```python\n(call) scores(Tensor[2, 3]) -> Tensor[B, T, V]  # B=2, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
     method: '```python\n(call) Tensor[C, V].softmax(-1) -> Tensor[C, V]\n```\n\n\n---\n```python\n(method) def softmax(dim: int) -> Tensor\n```',
     flatten: '```python\n(call) Tensor[C, B, T, 1].flatten(1) -> Tensor[C, B*T]\n```\n\n\n---\n```python\n(method) def flatten(start_dim: int = 0, end_dim: int = -1) -> Tensor\n```',
     len: '```python\n(call) len(Tensor long[n, T + 1]) -> n\n```\n\n\n---\n```python\n(function) def len(obj: Sized, /) -> int\n```',

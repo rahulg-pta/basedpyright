@@ -21,6 +21,7 @@ import { ConsoleInterface, NoErrorConsole, NullConsole } from './console';
 import { isBoolean } from './core';
 import { TaskListToken } from './diagnostic';
 import { DiagnosticRule } from './diagnosticRules';
+import { ShapeSeparator } from '../analyzer/shapeText';
 import { containsWildcard, expandExtraPaths } from './extraPathGlob';
 import { FileSystem } from './fileSystem';
 import { Host } from './host';
@@ -397,6 +398,10 @@ export interface DiagnosticRuleSet {
     // A trailing tensor shape comment the fork works out anyway (`# [B, T]`)?
     reportRedundantShapeComment: DiagnosticLevel;
 
+    // A shape comment written in the other style than the project's `shapeSeparator` ([B, T] in a
+    // space project, [B T] in a comma project)?
+    reportShapeCommentStyle: DiagnosticLevel;
+
     // Report cases where the removal of a "# type: ignore" or "# pyright: ignore"
     // comment would have no effect.
     reportUnnecessaryTypeIgnoreComment: DiagnosticLevel;
@@ -441,6 +446,9 @@ export interface DiagnosticRuleSet {
     // The project's dims legend (`[tool.basedpyright.dims]`): a letter's TOML string, `"n_head"`,
     // `"head_size = E/nh"` or `"E/nh"`. A module docstring's `dims:` section overrides it.
     dims: Record<string, string>;
+
+    // How shapes print: `"comma"` ([B, T]) or `"space"` ([B T]). Unset, the fork shows no shapes.
+    shapeSeparator?: ShapeSeparator | undefined;
 }
 
 export function cloneDiagnosticRuleSet(diagSettings: DiagnosticRuleSet): DiagnosticRuleSet {
@@ -558,6 +566,7 @@ export function getDiagLevelDiagnosticRules() {
         DiagnosticRule.reportUnusedExcept,
         DiagnosticRule.reportUnusedExpression,
         DiagnosticRule.reportRedundantShapeComment,
+        DiagnosticRule.reportShapeCommentStyle,
         DiagnosticRule.reportUnnecessaryTypeIgnoreComment,
         DiagnosticRule.reportMatchNotExhaustive,
         DiagnosticRule.reportUnreachable,
@@ -696,6 +705,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExcept: 'hint',
         reportUnusedExpression: 'none',
         reportRedundantShapeComment: 'none',
+        reportShapeCommentStyle: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -818,6 +828,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'warning',
         reportRedundantShapeComment: 'none',
+        reportShapeCommentStyle: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -941,6 +952,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'warning',
         reportRedundantShapeComment: 'none',
+        reportShapeCommentStyle: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -1063,6 +1075,7 @@ export const getRecommendedDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedExcept: 'error',
     reportUnusedExpression: 'warning',
     reportRedundantShapeComment: 'none',
+    reportShapeCommentStyle: 'none',
     reportUnnecessaryTypeIgnoreComment: 'warning',
     reportMatchNotExhaustive: 'warning',
     reportImplicitOverride: 'warning',
@@ -1182,6 +1195,7 @@ export const getAllDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedExcept: 'error',
     reportUnusedExpression: 'error',
     reportRedundantShapeComment: 'none',
+    reportShapeCommentStyle: 'none',
     reportUnnecessaryTypeIgnoreComment: 'error',
     reportMatchNotExhaustive: 'error',
     reportImplicitOverride: 'error',
@@ -1302,6 +1316,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExcept: 'error',
         reportUnusedExpression: 'error',
         reportRedundantShapeComment: 'none',
+        reportShapeCommentStyle: 'none',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'error',
         reportUnreachable: 'hint',
@@ -1703,6 +1718,15 @@ export class ConfigOptions {
                     }
                 });
                 configRuleSet.allowedUntypedLibraries = allowedUntypedLibraries;
+            }
+        }
+
+        // Read the config "shapeSeparator": "comma" or "space".
+        if (configObj.shapeSeparator !== undefined) {
+            if (configObj.shapeSeparator !== 'comma' && configObj.shapeSeparator !== 'space') {
+                console.error(`Config "shapeSeparator" field must be "comma" or "space".`);
+            } else {
+                configRuleSet.shapeSeparator = configObj.shapeSeparator;
             }
         }
 

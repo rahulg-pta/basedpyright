@@ -11,7 +11,7 @@ dims:
 
 import torch
 import torch.nn.functional as F
-from einops import rearrange
+from einops import einsum, rearrange
 from torch import Tensor, nn
 
 
@@ -72,7 +72,14 @@ class Model(nn.Module):
         return self.head(self.ln(self.proj(out)))
 
 
-reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text="Tensor[2, 3, V]")  # B, T bound by the argument
+# Names beat numbers: numbers don't replace forward's names (the call line shows B=2, T=3); names do.
+reveal_type(Model.forward(Model(Config(), 4), torch.zeros(2, 3)), expected_text="Tensor[B, T, V]")
+reveal_type(Model(Config(), 4)(torch.zeros(2, 3)), expected_text="Tensor[B, T, V]")  # a module call runs forward
+
+
+def call_model(model: Model, idx: Tensor):
+    # idx: [N, S]
+    reveal_type(model(idx), expected_text="Tensor[N, S, V]")  # the caller's names
 
 
 # Tensors made from sizes.
@@ -95,7 +102,7 @@ def pair(
     return x @ w, x
 
 
-reveal_type(pair(torch.zeros(1, 2), torch.zeros(2, 3)), expected_text="tuple[Tensor[1, 3], Tensor[1, 2]]")  # in the call's sizes
+reveal_type(pair(torch.zeros(1, 2), torch.zeros(2, 3)), expected_text="tuple[Tensor[B, V], Tensor[B, T]]")  # numbers: the names stay
 
 
 # A return's trailing comment shapes what it returns, as for an assignment.
@@ -139,6 +146,32 @@ def split_heads(qkv: Tensor, n_head: int):
     q, k, v = rearrange(qkv, "b t (three nh hs) -> three b nh t hs", three=3, nh=n_head)
     reveal_type(q, expected_text="Tensor[B, nh, T, hs]")
     reveal_type(rearrange(q, "b nh t hs -> b t (nh hs)"), expected_text="Tensor[B, T, E]")
+
+
+# einops.einsum: each input's names take its dims by position; the output is written with them.
+def contract(q: Tensor, k: Tensor, z: Tensor, W_O: Tensor, W_E: Tensor, W_U: Tensor, x: Tensor, w: Tensor):
+    # q: [B, nh, T, hs]
+    # k: [B, nh, T, hs]
+    # z: [B, T, nh, hs]
+    # W_O: [nh, hs, E]
+    # W_E: [V, E]
+    # W_U: [E, V]
+    # x: [B, T, E]
+    # w: [1, E]
+    reveal_type(einsum(q, k, "b nh t hs, b nh s hs -> b nh t s"), expected_text="Tensor[B, nh, T, T]")
+    reveal_type(einsum(z, W_O, "b t nh hs, nh hs e -> b t nh e"), expected_text="Tensor[B, T, nh, E]")
+    reveal_type(einsum(z, W_O, "b t nh hs, nh hs e -> b t e"), expected_text="Tensor[B, T, E]")
+    # Names don't have to match the legend, and one dim can take several names (src/v both V).
+    reveal_type(einsum(W_E, W_U, "src d, d v -> src v"), expected_text="Tensor[V, V]")
+    reveal_type(einsum(x, "b t e -> b e"), expected_text="Tensor[B, E]")
+    reveal_type(einsum(x, "b t e ->"), expected_text="Tensor[]")
+    reveal_type(einsum(x, "... e -> ..."), expected_text="Tensor[B, T]")
+    reveal_type(einsum(x, w, "... e, ... e -> ..."), expected_text="Tensor[B, T]")  # 1 broadcasts
+    reveal_type(einsum(w, x, "o e, b t e -> b t o"), expected_text="Tensor[B, T, 1]")
+    # No shape: a group (einops refuses those), an output name no input has, a rank that doesn't fit.
+    reveal_type(einsum(x, "b t (e) -> b t e"), expected_text="Tensor")
+    reveal_type(einsum(x, "b t e -> b t f"), expected_text="Tensor")
+    reveal_type(einsum(x, "b e -> b"), expected_text="Tensor")
 
 
 # The variable of a defined letter prints as the letter too: head_size is hs.

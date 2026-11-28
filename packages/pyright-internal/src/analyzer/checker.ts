@@ -135,6 +135,7 @@ import {
     getRedundantReturnComment,
     getRedundantReturnShape,
     getRedundantShapeComment,
+    getShapeStyleMismatches,
 } from './tensorShapes';
 import {
     enumerateLiteralsForType,
@@ -265,8 +266,29 @@ export class Checker extends ParseTreeWalker {
         this._fileInfo = this._nodeInfo.getFileInfo(this._moduleNode)!;
     }
 
+    // Redundant shape comments are reported only with a shape style: without one, no shapes.
+    private _reportsRedundantShapes(): boolean {
+        return (
+            this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none' &&
+            this._fileInfo.diagnosticRuleSet.shapeSeparator !== undefined
+        );
+    }
+
     check() {
         this._scopedNodes.push(this._moduleNode);
+
+        // Shape comments in the other style than the project's (`shapeSeparator`).
+        const shapeSeparator = this._fileInfo.diagnosticRuleSet.shapeSeparator;
+        if (shapeSeparator && this._fileInfo.diagnosticRuleSet.reportShapeCommentStyle !== 'none') {
+            getShapeStyleMismatches(this._moduleNode, shapeSeparator).forEach((mismatch) => {
+                this._evaluator.addDiagnosticForTextRange(
+                    this._fileInfo,
+                    DiagnosticRule.reportShapeCommentStyle,
+                    LocMessage.shapeCommentStyle().format({ shape: mismatch.shape, separator: shapeSeparator }),
+                    { start: mismatch.start, length: mismatch.end - mismatch.start }
+                );
+            });
+        }
 
         // Report code complexity issues for the module.
         const codeComplexity = this._nodeInfo.getCodeFlowComplexity(this._moduleNode);
@@ -428,7 +450,7 @@ export class Checker extends ParseTreeWalker {
         }
 
         // An `out:` line the function's returns give anyway (`# out: [B, T]`).
-        if ((node.d.outLine || node.d.returnShapeComment) && this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+        if ((node.d.outLine || node.d.returnShapeComment) && this._reportsRedundantShapes()) {
             const redundant = getRedundantReturnShape(node, (expr) => this._evaluator.getType(expr));
             if (redundant) {
                 this._evaluator.addDiagnosticForTextRange(
@@ -863,7 +885,7 @@ export class Checker extends ParseTreeWalker {
 
     override visitCall(node: CallNode): boolean {
         // An argument's trailing shape comment the fork works out anyway.
-        if (this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+        if (this._reportsRedundantShapes()) {
             node.d.args.forEach((arg) => {
                 const redundant = arg.d.shapeComment
                     ? getRedundantArgShapeComment(arg, (expr) => this._evaluator.getType(expr))
@@ -1017,7 +1039,7 @@ export class Checker extends ParseTreeWalker {
 
     override visitReturn(node: ReturnNode): boolean {
         // A trailing shape comment the fork works out anyway (`return self.lm_head(h)  # [B, T, V]`).
-        if (node.d.shapeComment && this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+        if (node.d.shapeComment && this._reportsRedundantShapes()) {
             const redundant = getRedundantReturnComment(node, (expr) => this._evaluator.getType(expr));
             if (redundant) {
                 this._evaluator.addDiagnosticForTextRange(
@@ -1265,7 +1287,7 @@ export class Checker extends ParseTreeWalker {
         this._evaluator.evaluateTypesForStatement(node);
 
         // A trailing shape comment the fork works out anyway (`x = f()  # [B, T]`).
-        if (node.d.shapeComment && this._fileInfo.diagnosticRuleSet.reportRedundantShapeComment !== 'none') {
+        if (node.d.shapeComment && this._reportsRedundantShapes()) {
             const redundant = getRedundantShapeComment(node, (expr) => this._evaluator.getType(expr));
             if (redundant) {
                 this._evaluator.addDiagnosticForTextRange(

@@ -13,6 +13,7 @@ import { assert } from '../common/debug';
 import { Uri } from '../common/uri/uri';
 import { ExpressionNode, ParamCategory, ParseNodeType } from '../parser/parseNodes';
 import { getAxesArrayTypeArgs } from './matplotlibAxes';
+import { ShapeSeparator, restyleBracketedShapes, restyleShape } from './shapeText';
 import { isTypedKwargs } from './parameterUtils';
 import * as ParseTreeUtils from './parseTreeUtils';
 import { printBytesLiteral, printStringLiteral } from './typePrinterUtils';
@@ -106,6 +107,11 @@ export const enum PrintTypeFlags {
 
     // Print the known entries of a frozendict or dict one per line, as in a hover.
     MultilineKnownEntries = 1 << 14,
+
+    // Tensor shapes in the project's style (`shapeSeparator`): Tensor[B T] or Tensor[B, T].
+    // With neither, no shapes, dtypes or layer signatures print.
+    ShapeSpaces = 1 << 15,
+    ShapeCommas = 1 << 16,
 }
 
 export type FunctionReturnTypeCallback = (type: FunctionType) => Type;
@@ -1169,18 +1175,22 @@ function printObjectTypeForClassInternal(
     // A non-float dtype before it: Tensor bool[T, T], or Tensor bool with no shape.
     // A numpy array with a shape prints like a tensor, its dtype from its type arguments:
     // ndarray int64[n, T+1].
-    if (type.priv.tensorShape !== undefined && ClassType.isNumpyArray(type)) {
+    // Every shape prints in the project's style, whatever it was written or worked out in.
+    const shapeSeparator = shapeSeparatorOf(printTypeFlags);
+    if (shapeSeparator && type.priv.tensorShape !== undefined && ClassType.isNumpyArray(type)) {
         const numpyDtype = ClassType.numpyDtypeName(type);
-        return `${objName}${numpyDtype !== undefined ? ` ${numpyDtype}` : ''}[${type.priv.tensorShape}]`;
+        const shape = restyleShape(type.priv.tensorShape, shapeSeparator);
+        return `${objName}${numpyDtype !== undefined ? ` ${numpyDtype}` : ''}[${shape}]`;
     }
-    if (type.priv.tensorShape !== undefined || type.priv.tensorDtype !== undefined) {
+    if (shapeSeparator && (type.priv.tensorShape !== undefined || type.priv.tensorDtype !== undefined)) {
         const dtype = type.priv.tensorDtype !== undefined ? ` ${type.priv.tensorDtype}` : '';
-        return `${objName}${dtype}${type.priv.tensorShape !== undefined ? `[${type.priv.tensorShape}]` : ''}`;
+        const shape = type.priv.tensorShape !== undefined ? restyleShape(type.priv.tensorShape, shapeSeparator) : undefined;
+        return `${objName}${dtype}${shape !== undefined ? `[${shape}]` : ''}`;
     }
 
     // A module with a signature comment prints it: Linear([..., E]) -> [..., V].
-    if (type.priv.tensorSignature !== undefined) {
-        return `${objName}${type.priv.tensorSignature}`;
+    if (shapeSeparator && type.priv.tensorSignature !== undefined) {
+        return `${objName}${restyleBracketedShapes(type.priv.tensorSignature, shapeSeparator)}`;
     }
 
     // An nn.ModuleList built from modules prints their type: ModuleList[Block].
@@ -1206,6 +1216,7 @@ function printObjectTypeForClassInternal(
     // A list with a count from its comment (`attn: list[Tensor]  # L * [[B, T, E]]`):
     // list[L * Tensor[B, T, E]].
     if (
+        shapeSeparator &&
         type.priv.torchModuleListLength !== undefined &&
         !type.priv.torchModuleListElement &&
         type.priv.typeArgs?.length === 1
@@ -1921,7 +1932,22 @@ export function getPrintTypeFlags(configOptions: ConfigOptions): PrintTypeFlags 
         flags |= PrintTypeFlags.PEP604;
     }
 
+    if (configOptions.diagnosticRuleSet.shapeSeparator === 'space') {
+        flags |= PrintTypeFlags.ShapeSpaces;
+    } else if (configOptions.diagnosticRuleSet.shapeSeparator === 'comma') {
+        flags |= PrintTypeFlags.ShapeCommas;
+    }
+
     return flags;
+}
+
+// The shape style the flags ask for, if any.
+export function shapeSeparatorOf(flags: PrintTypeFlags): ShapeSeparator | undefined {
+    return (flags & PrintTypeFlags.ShapeSpaces) !== 0
+        ? 'space'
+        : (flags & PrintTypeFlags.ShapeCommas) !== 0
+        ? 'comma'
+        : undefined;
 }
 
 function isIdentifierName(value: string): boolean {

@@ -1,5 +1,10 @@
 /// <reference path="typings/fourslash.d.ts" />
 
+// @filename: pyrightconfig.json
+//// {
+////   "shapeSeparator": "comma"
+//// }
+
 // @filename: torch/__init__.pyi
 //// class Tensor: ...
 
@@ -82,7 +87,7 @@
 // A layer's parameter shows what its signature takes (Linear(3, 4) takes [..., 3]).
 helper.verifyHover('markdown', {
     marker1: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```',
-    marker2: '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor\n```',
+    marker2: '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor[..., 16]\n```',
     marker3: '```python\n(call) self.attn(Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n\n\n---\n```python\n(variable) attn: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
     marker4: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```', // outside a call
     // A union of modules: one line when their calls agree (without the names when those differ),

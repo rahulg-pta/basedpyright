@@ -25,7 +25,7 @@ import { SourceMapper } from '../analyzer/sourceMapper';
 import { SynthesizedTypeInfo } from '../analyzer/symbol';
 import { isBuiltInModule } from '../analyzer/typeDocStringUtils';
 import { PrintTypeOptions, TypeEvaluator, TypeResult } from '../analyzer/typeEvaluatorTypes';
-import { getDimReadBy, getTypeBeforeComment } from '../analyzer/tensorShapes';
+import { getCallBindings, getDimReadBy, getTypeBeforeComment } from '../analyzer/tensorShapes';
 import { forEachDeclaration, getTypeOfOperatorNode } from '../analyzer/typeResultUtils';
 import { convertToInstance, doForEachSubtype, isMaybeDescriptorInstance } from '../analyzer/typeUtils';
 import {
@@ -1015,6 +1015,12 @@ export class HoverProvider {
         }
         if (!hasShapes) {
             return;
+        }
+        // What the callee's names were bound to at this call, when the result keeps them:
+        // gpt(Tensor long[2, 8]) -> Tensor[B, T, V]  # B=2, T=8.
+        const bindings = getCallBindings(call);
+        if (bindings && bindings.length > 0) {
+            result += `  # ${bindings.join(', ')}`;
         }
         // One parameter per line, as in the def below, when the call fills more than one (as the
         // def wraps when it has more than one), or when it's wider than the hover (80) so the

@@ -76,6 +76,7 @@ import {
     ParseNode,
     ParseNodeType,
     SetNode,
+    ShapeComment,
     SliceNode,
     StringListNode,
     StringNode,
@@ -12855,7 +12856,16 @@ export function createTypeEvaluator(
         if (!firstSignature || !isFunction(firstSignature) || firstSignature.shared.parameters.length === 0) {
             return undefined;
         }
-        const inputType = FunctionType.getParamType(firstSignature, 0);
+        let inputType = FunctionType.getParamType(firstSignature, 0);
+        // A first layer with a tensor signature takes its input pattern (Linear(4, 3): [..., 4]),
+        // so the layers' signatures carry it through: Sequential(...) -> Tensor[..., 2].
+        const firstInput =
+            isClassInstance(first) && first.priv.tensorSignature !== undefined
+                ? ShapeComment.parse(first.priv.tensorSignature)?.signature?.inputs[0]
+                : undefined;
+        if (firstInput !== undefined && isClassInstance(inputType) && ClassType.isTorchTensor(inputType)) {
+            inputType = ClassType.cloneForTensorShape(inputType, firstInput);
+        }
         const returnType = getTorchSequentialReturnType(
             node,
             classType,

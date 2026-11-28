@@ -335,7 +335,8 @@ export abstract class RealLanguageServer extends LanguageServerBase {
             if (!parseResults || !evaluator) {
                 return [];
             }
-            return getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node)).map(
+            const separator = program.configOptions.diagnosticRuleSet.shapeSeparator;
+            return getShapeMarkers(parseResults.parserOutput.parseTree, (node) => evaluator.getType(node), separator).map(
                 (marker) => {
                     const position = convertOffsetToPosition(marker.offset, parseResults.tokenizerOutput.lines);
                     return {
@@ -366,6 +367,10 @@ export abstract class RealLanguageServer extends LanguageServerBase {
             const parseResults = program.getParseResults(uri);
             const evaluator = program.evaluator;
             if (!parseResults || !evaluator) {
+                return [];
+            }
+            // Without a shape style the fork shows no shapes, so nothing is redundant either.
+            if (!program.configOptions.diagnosticRuleSet.shapeSeparator) {
                 return [];
             }
             const lines = parseResults.tokenizerOutput.lines;

@@ -1037,6 +1037,8 @@ export namespace Localizer {
             new ParameterizedString<{ name: string }>(getRawString('Diagnostic.typeCheckOnly'));
         export const redundantShapeComment = () =>
             new ParameterizedString<{ shape: string }>(getRawString('Diagnostic.redundantShapeComment'));
+        export const shapeCommentStyle = () =>
+            new ParameterizedString<{ shape: string; separator: string }>(getRawString('Diagnostic.shapeCommentStyle'));
         export const typeCommentDeprecated = () => getRawString('Diagnostic.typeCommentDeprecated');
         export const typedDictAccess = () => getRawString('Diagnostic.typedDictAccess');
         export const typedDictAssignedName = () =>

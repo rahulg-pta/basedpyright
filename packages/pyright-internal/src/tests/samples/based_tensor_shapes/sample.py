@@ -50,18 +50,18 @@ reveal_type(torch.stack([x, y]), expected_text="Tensor[2, B, T]")
 
 # Others: matmul, view, flatten, transpose, functions, x += 1.
 q = torch.randn(B, T, 16)  # [B T E]
-reveal_type(q @ q.transpose(-1, -2), expected_text="Tensor[B T T]")
-reveal_type(q.view(B * T, 16), expected_text="Tensor[B*T 16]")
-reveal_type(q.flatten(0, 1), expected_text="Tensor[B*T E]")
-reveal_type(torch.exp(q), expected_text="Tensor[B T E]")
-reveal_type(F.softmax(q, -1), expected_text="Tensor[B T E]")
+reveal_type(q @ q.transpose(-1, -2), expected_text="Tensor[B, T, T]")
+reveal_type(q.view(B * T, 16), expected_text="Tensor[B*T, 16]")
+reveal_type(q.flatten(0, 1), expected_text="Tensor[B*T, E]")
+reveal_type(torch.exp(q), expected_text="Tensor[B, T, E]")
+reveal_type(F.softmax(q, -1), expected_text="Tensor[B, T, E]")
 z = q
 z += 1
-reveal_type(z, expected_text="Tensor[B T E]")
+reveal_type(z, expected_text="Tensor[B, T, E]")
 
 # A comment on the line wins over the worked-out shape.
 w = q.sum(-1)  # [rows cols]
-reveal_type(w, expected_text="Tensor[rows cols]")
+reveal_type(w, expected_text="Tensor[rows, cols]")
 
 # What isn't worked out gives a plain Tensor.
 reveal_type(q[q > 0], expected_text="Tensor[_]")  # a mask keeps `_` positions
@@ -216,7 +216,7 @@ reveal_type(vl.reshape(B * T, -1), expected_text="Tensor[B*T, V]")
 reveal_type(vl.view(B, -1), expected_text="Tensor[B, T*V]")
 reveal_type(vl.view(-1, 7), expected_text="Tensor[_, 7]")  # a -1 not worked out is `_`
 
-# With every size given, the source's shape isn't needed; a 0/1-dim source prints commas.
+# With every size given, the source's shape isn't needed.
 unknown = torch.zeros(B * T)
 reveal_type(unknown.view(B, T), expected_text="Tensor[B, T]")
 flat = torch.randn(B * T)  # [B*T]

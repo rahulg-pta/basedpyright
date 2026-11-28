@@ -513,6 +513,10 @@ export interface FunctionNode extends ParseNodeBase<ParseNodeType.Function> {
         // docstring, without the `#`: tensor shapes written as `# x: [B, T]`, `# out: [B, T]`.
         leadingComments?: string[] | undefined;
 
+        // The text before the body's first statement (docstring and comments) with its offset,
+        // kept when it has a bracket: its `x: [B, T]` and `out: [...]` lines are shape lines.
+        leadingRegion?: { start: number; text: string } | undefined;
+
         // Where the function's `out:` line is (a top comment or a docstring line, `returns:`
         // too): `start` is the offset of its `#` or of `out`, `shapeStart` of what follows the colon,
         // and `text` that text, for the `# out: [?]` marker and the redundant-shape check.

@@ -1,5 +1,10 @@
 /// <reference path="typings/fourslash.d.ts" />
 
+// @filename: pyrightconfig.json
+//// {
+////   "shapeSeparator": "comma"
+//// }
+
 // @filename: torch/__init__.pyi
 //// class Tensor:
 ////     T: Tensor
