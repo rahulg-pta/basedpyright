@@ -21,9 +21,10 @@ def run(batch_size: int):
     kind = [x, x]  # [B, T, D]
     pair_a, pair_b = x, x  # each [B, T, D]
     pair_c, pair_d = x, x[x > 0]  # [B, T, D], [K]
+    flat = x.reshape(B * T, D)  # [(B*T), D]
     m = x.mean(-1)  # [?]
     n = x.mean(-1)  # [?] its mean
-    return std, stacked, noise, two, unknown, bad, rank, num, letter, dt, kind, pair_a, pair_b, pair_c, pair_d, m, n
+    return std, stacked, noise, two, unknown, bad, rank, num, letter, dt, kind, pair_a, pair_b, pair_c, pair_d, flat, m, n
 
 
 def out_line(h: torch.Tensor):

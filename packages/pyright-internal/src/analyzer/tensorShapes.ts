@@ -4368,6 +4368,16 @@ function isNumberDim(dim: string): boolean {
 }
 
 function dimStatus(written: string, inferred: string): ShapeDimStatus {
+    // `(B*T)` is `B*T`: the parentheses only group it.
+    const ungroup = (dim: string) => {
+        dim = dim.trim();
+        while (isOneGroup(dim)) {
+            dim = dim.slice(1, -1).trim();
+        }
+        return dim;
+    };
+    written = ungroup(written);
+    inferred = ungroup(inferred);
     if (sameDim(written, inferred)) {
         return 'confirmed';
     }

@@ -95,10 +95,11 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '21 mismatch [B, T, D] B:m T:m D:m', // a list, not a tensor
         '22 confirmed each [B, T, D] B:c T:c D:c',
         '23 partial [B, T, D], [K] B:c T:c D:c K:u',
-        '31 confirmed [B, T, D] B:c T:c D:c', // an `out:` line
-        '37 mismatch [B, D] B:m D:m',
-        '43 mismatch [B, T] B:m T:m', // a return's comment
+        '24 confirmed [(B*T), D] (B*T):c D:c', // parentheses only group
+        '32 confirmed [B, T, D] B:c T:c D:c', // an `out:` line
+        '38 mismatch [B, D] B:m D:m',
+        '44 mismatch [B, T] B:m T:m', // a return's comment
     ]);
-    assert.strictEqual(filled[23], '    m = x.mean(-1)  # [B, T]');
-    assert.strictEqual(filled[24], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays
+    assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
+    assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays
 });
