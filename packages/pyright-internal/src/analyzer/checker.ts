@@ -135,6 +135,7 @@ import {
     getRedundantReturnComment,
     getRedundantReturnShape,
     getRedundantShapeComment,
+    getShapeCommentChecks,
     getShapeStyleMismatches,
 } from './tensorShapes';
 import {
@@ -288,6 +289,25 @@ export class Checker extends ParseTreeWalker {
                     { start: mismatch.start, length: mismatch.end - mismatch.start }
                 );
             });
+        }
+
+        // Written shape comments the fork works out differently.
+        if (shapeSeparator && this._fileInfo.diagnosticRuleSet.reportShapeMismatch !== 'none') {
+            getShapeCommentChecks(this._moduleNode, (expr) => this._evaluator.getType(expr), undefined, shapeSeparator)
+                .filter((check) => check.status === 'mismatch')
+                .forEach((check) => {
+                    this._evaluator.addDiagnosticForTextRange(
+                        this._fileInfo,
+                        DiagnosticRule.reportShapeMismatch,
+                        LocMessage.shapeMismatch().format({
+                            shape: check.written,
+                            detail: check.inferred !== undefined
+                                ? `the fork works out ${check.inferred}${check.detail ? ` (${check.detail})` : ''}`
+                                : check.detail ?? 'another shape',
+                        }),
+                        { start: check.start, length: check.end - check.start }
+                    );
+                });
         }
 
         // Report code complexity issues for the module.

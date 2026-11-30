@@ -73,6 +73,7 @@ import {
 } from './common/configOptions';
 import { writeFileSync } from 'fs';
 import { BaselineMode, baselineModes } from './baseline';
+import { reportShapes } from './shapeReport';
 
 type SeverityLevel = 'error' | 'warning' | 'information';
 
@@ -189,6 +190,10 @@ async function processArgs(): Promise<ExitStatus> {
         { name: 'baselinemode', type: String },
         { name: 'project', alias: 'p', type: String },
         { name: 'rule', type: String, lazyMultiple: true },
+        { name: 'shapes', type: Boolean },
+        { name: 'fill', type: Boolean },
+        { name: 'update', type: Boolean },
+        { name: 'diff', type: Boolean },
         { name: 'pythonpath', type: String },
         { name: 'pythonplatform', type: String },
         { name: 'pythonversion', type: String },
@@ -281,6 +286,23 @@ async function processArgs(): Promise<ExitStatus> {
         for (const arg of incompatibleArgs) {
             if (args[arg] !== undefined) {
                 console.error(`'createstub' option cannot be used with '${arg}' option`);
+                return ExitStatus.ParameterError;
+            }
+        }
+    }
+
+    // --fill, --update and --diff go with --shapes.
+    if (!args.shapes) {
+        for (const arg of ['fill', 'update', 'diff']) {
+            if (args[arg] !== undefined) {
+                console.error(`'${arg}' option needs the 'shapes' option`);
+                return ExitStatus.ParameterError;
+            }
+        }
+    } else {
+        for (const arg of ['threads', 'watch', 'outputjson', 'createstub', 'verifytypes', 'writebaseline']) {
+            if (args[arg] !== undefined) {
+                console.error(`'shapes' option cannot be used with '${arg}' option`);
                 return ExitStatus.ParameterError;
             }
         }
@@ -652,6 +674,17 @@ async function runSingleThreaded(
     service.setCompletionCallback((results) => {
         if (results.fatalErrorOccurred) {
             exitStatus.resolve(ExitStatus.FatalError);
+            return;
+        }
+
+        // --shapes: the shape comments' report instead of the diagnostics.
+        if (args.shapes) {
+            const mismatchLeft = reportShapes(
+                service.backgroundAnalysisProgram.program,
+                { fill: !!args.fill, update: !!args.update, diff: !!args.diff }
+            );
+            service.dispose();
+            exitStatus.resolve(mismatchLeft ? ExitStatus.ErrorsReported : ExitStatus.NoErrors);
             return;
         }
 
@@ -1313,6 +1346,10 @@ function printUsage() {
             '  --pythonpath <FILE>                Path to the Python interpreter\n' +
             '  --pythonversion <VERSION>          Analyze for a specific version (3.3, 3.4, etc.)\n' +
             '  --rule <RULE>=<LEVEL>              Set a rule\'s level for this run (repeatable)\n' +
+            '  --shapes                           Check every tensor shape comment instead of reporting diagnostics\n' +
+            '    --fill                           ...and write out the [?] markers the checker works out\n' +
+            '    --update                         ...and rewrite comments that disagree with the code\n' +
+            '    --diff                           ...showing those changes instead of writing them\n' +
             '  --skipunannotated                  Skip analysis of functions with no type annotations\n' +
             '  --stats                            Print detailed performance stats\n' +
             '  -t,--typeshedpath <DIRECTORY>      Use typeshed type stubs at this location\n' +

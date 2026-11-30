@@ -1578,6 +1578,23 @@
                                 false
                             ]
                         },
+                        "reportShapeMismatch": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ],
+                            "description": "Diagnostics for tensor shape comments that disagree with the shape the checker works out.",
+                            "default": "error",
+                            "enum": [
+                                "none",
+                                "hint",
+                                "information",
+                                "warning",
+                                "error",
+                                true,
+                                false
+                            ]
+                        },
                         "reportUnnecessaryTypeIgnoreComment": {
                             "type": [
                                 "string",

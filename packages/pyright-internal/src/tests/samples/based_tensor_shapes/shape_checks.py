@@ -1,0 +1,43 @@
+# Written shape comments checked against the code: confirmed, unverified or a mismatch
+# (reportShapeMismatch), dim by dim.
+import torch
+
+B, T, D, V = 2, 6, 8, 11
+x = torch.randn(B, T, D)
+parts = [x, x]
+
+
+def run(batch_size: int):
+    std = x.mean(-1, keepdim=True)  # [B, T, 1]
+    stacked = torch.stack(parts)  # [C, B, T, D]
+    noise = torch.randn(batch_size, T)  # [B, T]
+    two = torch.randn(2, 3)  # [B, T]
+    unknown = x[x > 0]  # [K]
+    bad = x.mean(-1, keepdim=True)  # [B, T, D]
+    rank = x.sum(-1)  # [B, T, D]
+    num = torch.zeros(2, 3)  # [2, 4]
+    letter = x.exp()  # [B, T, V]
+    dt = x > 0  # long[B, T, D]
+    kind = [x, x]  # [B, T, D]
+    pair_a, pair_b = x, x  # each [B, T, D]
+    pair_c, pair_d = x, x[x > 0]  # [B, T, D], [K]
+    m = x.mean(-1)  # [?]
+    n = x.mean(-1)  # [?] its mean
+    return std, stacked, noise, two, unknown, bad, rank, num, letter, dt, kind, pair_a, pair_b, pair_c, pair_d, m, n
+
+
+def out_line(h: torch.Tensor):
+    # h: [B, T, D]
+    # out: [B, T, D]
+    return h.exp()
+
+
+def out_wrong(h: torch.Tensor):
+    # h: [B, T, D]
+    # out: [B, D]
+    return h.exp()
+
+
+def ret(h: torch.Tensor):
+    # h: [B, T, D]
+    return h.exp()  # [B, T]

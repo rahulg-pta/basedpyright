@@ -45,7 +45,7 @@ import { FileWatcherHandler } from './common/fileWatcher';
 import version from './version.json';
 import { PartialStubService } from './partialStubService';
 import { Commands } from './commands/commands';
-import { getRedundantShapeComments, getShapeMarkers } from './analyzer/tensorShapes';
+import { getRedundantShapeComments, getShapeCommentChecks, getShapeFills, getShapeMarkers } from './analyzer/tensorShapes';
 import { convertOffsetToPosition } from './common/positionUtils';
 
 const maxAnalysisTimeInForeground = { openFilesTimeInMs: 50, noOpenFilesTimeInMs: 200 };
@@ -109,6 +109,8 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                     Commands.writeBaseline,
                     Commands.tensorShapes,
                     Commands.redundantShapeComments,
+                    Commands.shapeChecks,
+                    Commands.fillShapes,
                 ],
             },
             connection
@@ -316,6 +318,12 @@ export abstract class RealLanguageServer extends LanguageServerBase {
         if (params.command === Commands.redundantShapeComments) {
             return this._getRedundantShapeComments(params, token);
         }
+        if (params.command === Commands.shapeChecks) {
+            return this._getShapeChecks(params, token);
+        }
+        if (params.command === Commands.fillShapes) {
+            return this._getShapeFills(params, token);
+        }
         return this.controller.execute(params, token);
     }
 
@@ -381,6 +389,78 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                     shape: comment.shape,
                 })
             );
+        }, token);
+    }
+
+    // Every written shape comment, checked dim by dim: positions are LSP positions.
+    private async _getShapeChecks(params: ExecuteCommandParams, token: CancellationToken) {
+        const uriString = params.arguments?.[0];
+        if (typeof uriString !== 'string') {
+            return [];
+        }
+        const uri = this.convertLspUriStringToUri(uriString);
+        const workspace = await this.getWorkspaceForFile(uri);
+        if (workspace.disableLanguageServices) {
+            return [];
+        }
+        return workspace.service.run((program) => {
+            const parseResults = program.getParseResults(uri);
+            const evaluator = program.evaluator;
+            if (!parseResults || !evaluator) {
+                return [];
+            }
+            const lines = parseResults.tokenizerOutput.lines;
+            const position = (offset: number) => convertOffsetToPosition(offset, lines);
+            return getShapeCommentChecks(
+                parseResults.parserOutput.parseTree,
+                (node) => evaluator.getType(node),
+                parseResults.text,
+                program.configOptions.diagnosticRuleSet.shapeSeparator
+            ).map((check) => ({
+                start: position(check.start),
+                end: position(check.end),
+                status: check.status,
+                written: check.written,
+                inferred: check.inferred,
+                detail: check.detail,
+                ranges: check.ranges.map((range) => ({
+                    start: position(range.start),
+                    end: position(range.end),
+                    status: range.status,
+                    kind: range.kind,
+                })),
+            }));
+        }, token);
+    }
+
+    // The edits that fill the `[?]` markers the fork works out.
+    private async _getShapeFills(params: ExecuteCommandParams, token: CancellationToken) {
+        const uriString = params.arguments?.[0];
+        if (typeof uriString !== 'string') {
+            return [];
+        }
+        const uri = this.convertLspUriStringToUri(uriString);
+        const workspace = await this.getWorkspaceForFile(uri);
+        if (workspace.disableLanguageServices) {
+            return [];
+        }
+        return workspace.service.run((program) => {
+            const parseResults = program.getParseResults(uri);
+            const evaluator = program.evaluator;
+            if (!parseResults || !evaluator) {
+                return [];
+            }
+            const lines = parseResults.tokenizerOutput.lines;
+            return getShapeFills(
+                parseResults.parserOutput.parseTree,
+                (node) => evaluator.getType(node),
+                program.configOptions.diagnosticRuleSet.shapeSeparator,
+                parseResults.text
+            ).map((fill) => ({
+                start: convertOffsetToPosition(fill.start, lines),
+                end: convertOffsetToPosition(fill.end, lines),
+                text: fill.text,
+            }));
         }, token);
     }
 

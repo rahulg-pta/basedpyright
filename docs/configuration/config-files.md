@@ -282,6 +282,8 @@ The following settings allow more fine grained control over the **typeCheckingMo
 
 - <a name="reportShapeCommentStyle"></a> **reportShapeCommentStyle** [boolean or string, optional]: Generate or suppress diagnostics for tensor shape comments written in the other style than [`shapeSeparator`](#shapeSeparator) (`[B, T]` in a `"space"` project, `[B T]` in a `"comma"` project). The default value for this setting is `"none"`.
 
+- <a name="reportShapeMismatch"></a> **reportShapeMismatch** [boolean or string, optional]: Generate or suppress diagnostics for tensor shape comments that disagree with the shape the checker works out without them: another number or name in a dim (`# [B, T, V]` where it works out `[B, T, E]`), another number of dims, another dtype, or another kind of value (`[S]` on a list). A dim the checker doesn't know (`_`, an at-most `≤T`, a number against a name) never disagrees. Needs [`shapeSeparator`](#shapeSeparator). The default value for this setting is `"error"`.
+
 - <a name="reportUnnecessaryTypeIgnoreComment"></a> **reportUnnecessaryTypeIgnoreComment** [boolean or string, optional]: Generate or suppress diagnostics for a `# type: ignore` or `# pyright: ignore` comment that would have no effect if removed.
 
 - <a name="reportMatchNotExhaustive"></a> **reportMatchNotExhaustive** [boolean or string, optional]: Generate or suppress diagnostics for a `match` statement that does not provide cases that exhaustively match against all potential types of the target expression.

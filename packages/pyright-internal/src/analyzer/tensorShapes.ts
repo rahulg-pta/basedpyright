@@ -3989,10 +3989,41 @@ function specsAgree(written: ShapeSpec, inferred: ShapeSpec): boolean {
     }
 }
 
+// A written shape comment and what the fork works out, without it, for each value it describes:
+// the specs one per value (`each` spread), the worked-out values as comment text (undefined where
+// nothing is known). The redundant check and the shape checks (getShapeCommentChecks) share it.
+interface CommentPair {
+    // The comment's `#` (an `out:` line's start) and the end of its last bracket.
+    start: number;
+    end: number;
+
+    // Where the written specs start, when known without the file's text (an `out:` line).
+    shapeStart?: number | undefined;
+
+    comment: { specs: ShapeSpec[]; each?: boolean | undefined };
+    written: ShapeSpec[];
+    inferred: (string | undefined)[];
+}
+
+function pairAgrees(pair: CommentPair | undefined): pair is CommentPair {
+    return !!pair && pair.written.every((spec, index) => specAgrees(spec, pair.inferred[index]));
+}
+
+function redundantFromPair(pair: CommentPair | undefined): RedundantShapeComment | undefined {
+    return pairAgrees(pair) ? { start: pair.start, end: pair.end, shape: ShapeComment.writeSpecs(pair.comment) } : undefined;
+}
+
 export function getRedundantShapeComment(
     node: AssignmentNode,
     getType: (node: ExpressionNode) => Type | undefined
 ): RedundantShapeComment | undefined {
+    return redundantFromPair(assignmentPair(node, getType));
+}
+
+function assignmentPair(
+    node: AssignmentNode,
+    getType: (node: ExpressionNode) => Type | undefined
+): CommentPair | undefined {
     const comment = node.d.shapeComment;
     if (
         !comment ||
@@ -4047,10 +4078,7 @@ export function getRedundantShapeComment(
         }
     }
     const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
-    if (written.some((spec, index) => !specAgrees(spec, inferred[index]))) {
-        return undefined;
-    }
-    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
+    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred };
 }
 
 // A return's trailing shape comment the fork works out anyway (`return self.lm_head(h)  # [B, T, V]`).
@@ -4060,6 +4088,10 @@ export function getRedundantReturnComment(
     node: ReturnNode,
     getType: (node: ExpressionNode) => Type | undefined
 ): RedundantShapeComment | undefined {
+    return redundantFromPair(returnPair(node, getType));
+}
+
+function returnPair(node: ReturnNode, getType: (node: ExpressionNode) => Type | undefined): CommentPair | undefined {
     const comment = node.d.shapeComment;
     const expr = node.d.expr;
     if (
@@ -4084,10 +4116,7 @@ export function getRedundantReturnComment(
         return undefined;
     }
     const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
-    if (written.some((spec, index) => !specAgrees(spec, inferred[index]))) {
-        return undefined;
-    }
-    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
+    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred };
 }
 
 // A written shape the inferred one makes redundant: the same dims (spaces or commas aside), and
@@ -4198,11 +4227,31 @@ export function getRedundantReturnShape(
     functionNode: FunctionNode,
     getType: (node: ExpressionNode) => Type | undefined
 ): RedundantShapeComment | undefined {
+    const pair = outPair(functionNode, getType);
+    if (!pair) {
+        return undefined;
+    }
+    // Every written shape agrees with a known one.
+    const agrees = pair.written.every((spec, index) => {
+        const inferred = pair.inferred[index] !== undefined ? ShapeComment.parse(pair.inferred[index]!) : undefined;
+        const inferredSpec = inferred?.specs[0];
+        return (
+            spec.kind === 'tensor' &&
+            inferredSpec?.kind === 'tensor' &&
+            writtenAgrees(spec, { shape: inferredSpec.shape, dtype: inferredSpec.dtype })
+        );
+    });
+    return agrees ? { start: pair.start, end: pair.end, shape: ShapeComment.writeSpecs(pair.comment) } : undefined;
+}
+
+// A function's `out:` line or `) -> T:  # [..]` comment, with what its returns give.
+function outPair(functionNode: FunctionNode, getType: (node: ExpressionNode) => Type | undefined): CommentPair | undefined {
     const returnComment = functionNode.d.returnShapeComment;
     const outLine = functionNode.d.outLine;
     let parsed: { specs: ShapeSpec[]; each?: boolean | undefined; signature?: unknown } | undefined;
     let start: number;
     let end: number;
+    let shapeStart: number | undefined;
     if (returnComment) {
         if (returnComment.commentStart === undefined || returnComment.commentEnd === undefined) {
             return undefined;
@@ -4218,6 +4267,7 @@ export function getRedundantReturnShape(
         }
         parsed = fromLine;
         start = outLine.start;
+        shapeStart = outLine.shapeStart + index;
         end = outLine.shapeStart + index + fromLine.length;
     } else {
         return undefined;
@@ -4229,17 +4279,18 @@ export function getRedundantReturnShape(
     if (!inferred) {
         return undefined;
     }
-    const specs = parsed.specs as { kind: 'tensor'; shape: string; dtype?: string }[];
-    const written = parsed.each ? inferred.map(() => specs[0]) : specs;
+    const written = parsed.each ? inferred.map(() => parsed!.specs[0]) : parsed.specs;
     if (written.length !== inferred.length) {
         return undefined;
     }
-    for (let i = 0; i < written.length; i++) {
-        if (!writtenAgrees(written[i], inferred[i])) {
-            return undefined;
-        }
-    }
-    return { start, end, shape: ShapeComment.writeSpecs(parsed) };
+    return {
+        start,
+        end,
+        shapeStart,
+        comment: parsed,
+        written,
+        inferred: inferred.map((shape) => (shape ? writeTensorText(shape) : undefined)),
+    };
 }
 
 export function getRedundantShapeComments(
@@ -4278,6 +4329,385 @@ export function getRedundantShapeComments(
     return found;
 }
 
+// ---------------------------------------------------------------------------------------
+// Shape checks: every written shape comment against what the fork works out without it, dim by
+// dim. A dim is `confirmed` (the fork works out the same), `unverified` (the fork doesn't know it:
+// no shape, `_`, an at-most `≤T`, a number other than 1 against a name, a long name against another
+// name) or `mismatch` (a different number, a different short name like V for E, a name against a
+// 1, another rank, dtype or kind of value). The editor shows confirmed dims in italics, like a
+// filled-in marker; mismatches are reportShapeMismatch errors; the CLI's `--shapes` lists them all.
+
+export type ShapeDimStatus = 'confirmed' | 'unverified' | 'mismatch';
+export type ShapeCheckStatus = 'confirmed' | 'partial' | 'unverified' | 'mismatch';
+
+export interface ShapeCommentCheck {
+    // The written shape text (after the `#` and its spaces; after `out:` and the names).
+    start: number;
+    end: number;
+    written: string;
+
+    // What the fork works out, written as the comment would be, in the project's style: the
+    // quick fix's replacement. Undefined when part of it isn't known.
+    inferred: string | undefined;
+
+    status: ShapeCheckStatus;
+
+    // One range per dim, per dtype and per bracket (whose status is its tensor's as a whole).
+    ranges: { start: number; end: number; status: ShapeDimStatus; kind: 'dim' | 'dtype' | 'bracket' }[];
+
+    // What disagrees, for the message: `V` vs `E` at dim 3, rank 3 vs 4.
+    detail?: string | undefined;
+}
+
+function hasLongName(dim: string): boolean {
+    return /[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]{3,}/.test(dim);
+}
+
+function isNumberDim(dim: string): boolean {
+    return /^\d+$/.test(dim.trim());
+}
+
+function dimStatus(written: string, inferred: string): ShapeDimStatus {
+    if (sameDim(written, inferred)) {
+        return 'confirmed';
+    }
+    if (hasUnknownDim(inferred) || hasUnknownDim(written) || inferred.startsWith('≤')) {
+        return 'unverified';
+    }
+    // A written at-most dim holds for the exact size it bounds.
+    const bound = atMostBound(written);
+    if (bound !== undefined) {
+        return sameDim(bound, inferred) ? 'confirmed' : 'unverified';
+    }
+    // A name may stand for a number (`torch.randn(2, 6)  # [B, T]`), but not for the 1 that
+    // keepdim or unsqueeze leaves: `[B, T, D]` on a `[B, T, 1]` is a slip.
+    if (isNumberDim(written) !== isNumberDim(inferred)) {
+        return written.trim() === '1' || inferred.trim() === '1' ? 'mismatch' : 'unverified';
+    }
+    // A long name (a variable: `batch_size`, `cfg.n_embd`) the dims legend doesn't print as a
+    // letter may be what the other side calls B or E.
+    if (hasLongName(written) || hasLongName(inferred)) {
+        return 'unverified';
+    }
+    return 'mismatch';
+}
+
+// One written tensor's result: a status per dim, for its dtype, and for its brackets as a whole.
+interface TensorCheck {
+    dims: ShapeDimStatus[];
+    dtype?: ShapeDimStatus | undefined;
+    whole: ShapeDimStatus;
+    detail?: string | undefined;
+}
+
+function checkTensor(written: { shape: string; dtype?: string | undefined }, inferred: ShapeSpec | undefined | 'conflict'): TensorCheck {
+    const writtenShape = parseShape(written.shape);
+    const count = writtenShape?.dims.length ?? 0;
+    const all = (status: ShapeDimStatus, detail?: string): TensorCheck => ({
+        dims: Array(count).fill(status),
+        dtype: written.dtype !== undefined ? status : undefined,
+        whole: status,
+        detail,
+    });
+    if (inferred === undefined) {
+        return all('unverified');
+    }
+    if (inferred === 'conflict' || inferred.kind !== 'tensor') {
+        return all('mismatch', inferred === 'conflict' ? undefined : `${ShapeComment.write(inferred)} is not one tensor`);
+    }
+    const inferredShape = parseShape(inferred.shape);
+    if (!writtenShape || !inferredShape) {
+        return all('unverified');
+    }
+    const hasEllipsis = (shape: Shape) => shape.dims.some((dim) => dim.includes('...'));
+    if (hasEllipsis(writtenShape) || hasEllipsis(inferredShape)) {
+        return all('unverified');
+    }
+    if (writtenShape.dims.length !== inferredShape.dims.length) {
+        return all('mismatch', `${writtenShape.dims.length} dims vs ${inferredShape.dims.length}`);
+    }
+    const dims = writtenShape.dims.map((dim, index) => dimStatus(dim, inferredShape.dims[index]));
+    const wrong = writtenShape.dims.findIndex((_, index) => dims[index] === 'mismatch');
+    let dtype: ShapeDimStatus | undefined;
+    let detail = wrong >= 0 ? `${writtenShape.dims[wrong]} vs ${inferredShape.dims[wrong]}` : undefined;
+    if (written.dtype !== undefined) {
+        const writtenDtype = ShapeComment.normalizeDtype(written.dtype);
+        const inferredDtype = ShapeComment.normalizeDtype(inferred.dtype);
+        dtype = inferredDtype === undefined ? 'unverified' : writtenDtype === inferredDtype ? 'confirmed' : 'mismatch';
+        if (dtype === 'mismatch') {
+            detail = detail ?? `${written.dtype} vs ${inferred.dtype}`;
+        }
+    }
+    const statuses = dtype ? [...dims, dtype] : dims;
+    const whole = statuses.includes('mismatch')
+        ? 'mismatch'
+        : statuses.every((status) => status === 'confirmed')
+        ? 'confirmed'
+        : 'unverified';
+    return { dims, dtype, whole, detail };
+}
+
+// The tensors of a written spec, left to right as the text writes them, each checked against the
+// part of the worked-out spec in its place.
+function checkSpec(written: ShapeSpec, inferred: ShapeSpec | undefined | 'conflict', out: TensorCheck[]) {
+    const part = (kind: ShapeSpec['kind']): ShapeSpec | undefined | 'conflict' =>
+        inferred === undefined || inferred === 'conflict' ? inferred : inferred.kind === kind ? inferred : 'conflict';
+    switch (written.kind) {
+        case 'tensor':
+            out.push(checkTensor(written, inferred));
+            return;
+        case 'list': {
+            const list = part('list');
+            checkSpec(written.element, typeof list === 'object' && list.kind === 'list' ? list.element : list, out);
+            return;
+        }
+        case 'dict': {
+            const dict = part('dict');
+            checkSpec(written.value, typeof dict === 'object' && dict.kind === 'dict' ? dict.value : dict, out);
+            return;
+        }
+        case 'tuple': {
+            let tuple = part('tuple');
+            if (typeof tuple === 'object' && tuple.kind === 'tuple' && tuple.items.length !== written.items.length) {
+                tuple = 'conflict';
+            }
+            written.items.forEach((item, index) =>
+                checkSpec(item, typeof tuple === 'object' && tuple.kind === 'tuple' ? tuple.items[index] : tuple, out)
+            );
+            return;
+        }
+        case 'signature':
+            return;
+    }
+}
+
+function inferredSpec(text: string | undefined): ShapeSpec | undefined {
+    const parsed = text !== undefined ? ShapeComment.parse(text) : undefined;
+    return parsed && !parsed.each && parsed.specs.length === 1 ? parsed.specs[0] : undefined;
+}
+
+// Where each dim of a shape's text starts and ends (the text between its brackets), split the way
+// parseShape splits it.
+function dimRanges(text: string): { start: number; end: number }[] {
+    const ranges: { start: number; end: number }[] = [];
+    if (text.trim() === '') {
+        return ranges;
+    }
+    const trimmedRange = (start: number, part: string) => {
+        const lead = part.length - part.trimStart().length;
+        return { start: start + lead, end: start + part.trimEnd().length };
+    };
+    const commaParts = splitTopLevel(text, (char) => char === ',');
+    if (commaParts.length > 1) {
+        let offset = 0;
+        for (const part of commaParts) {
+            ranges.push(trimmedRange(offset, part));
+            offset += part.length + 1;
+        }
+        return ranges;
+    }
+    // Space-separated: tokens, an operator joining its neighbours into one dim.
+    const tokens: { start: number; end: number; text: string }[] = [];
+    let depth = 0;
+    let start = -1;
+    for (let index = 0; index <= text.length; index++) {
+        const char = text[index];
+        if (char === '(' || char === '[' || char === '{') {
+            depth++;
+        } else if (char === ')' || char === ']' || char === '}') {
+            depth--;
+        }
+        const isSpace = char === undefined || (depth === 0 && /\s/.test(char));
+        if (isSpace && start >= 0) {
+            tokens.push({ start, end: index, text: text.slice(start, index) });
+            start = -1;
+        } else if (!isSpace && start < 0) {
+            start = index;
+        }
+    }
+    const isOperator = (char: string) => '+-*/'.includes(char);
+    let last: { start: number; end: number; text: string } | undefined;
+    for (const token of tokens) {
+        if (last && (isOperator(token.text[0]) || isOperator(last.text.slice(-1)))) {
+            last.end = token.end;
+            last.text += token.text;
+        } else {
+            last = { ...token };
+            ranges.push(last);
+        }
+    }
+    return ranges.map(({ start, end }) => ({ start, end }));
+}
+
+// Without the file's text (the checker), the check spans the whole comment and has no ranges.
+function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentCheck | undefined {
+    let shapeStart = pair.shapeStart ?? pair.start;
+    if (pair.shapeStart === undefined && text !== undefined) {
+        const hash = text.slice(pair.start, pair.end).match(/^#[ \t]*/);
+        if (!hash) {
+            return undefined;
+        }
+        shapeStart = pair.start + hash[0].length;
+    }
+    const written = text !== undefined ? text.slice(shapeStart, pair.end) : ShapeComment.writeSpecs(pair.comment);
+
+    // The tensors as the comment writes them (an `each` spec once), each against every value it
+    // describes: a dim confirmed by all, a mismatch if any disagrees.
+    const perValue = pair.written.map((spec, index) => {
+        const out: TensorCheck[] = [];
+        checkSpec(spec, inferredSpec(pair.inferred[index]), out);
+        return out;
+    });
+    const textTensors: TensorCheck[] = [];
+    if (pair.comment.each) {
+        perValue[0]?.forEach((first, tensorIndex) => {
+            const all = perValue.map((checks) => checks[tensorIndex]);
+            const merge = (statuses: ShapeDimStatus[]): ShapeDimStatus =>
+                statuses.includes('mismatch') ? 'mismatch' : statuses.every((s) => s === 'confirmed') ? 'confirmed' : 'unverified';
+            textTensors.push({
+                dims: first.dims.map((_, dimIndex) => merge(all.map((check) => check.dims[dimIndex]))),
+                dtype: first.dtype !== undefined ? merge(all.map((check) => check.dtype!)) : undefined,
+                whole: merge(all.map((check) => check.whole)),
+                detail: all.find((check) => check.detail)?.detail,
+            });
+        });
+    } else {
+        perValue.forEach((checks) => textTensors.push(...checks));
+    }
+    if (textTensors.length === 0) {
+        return undefined;
+    }
+
+    const statuses = textTensors.flatMap((check) => [...check.dims, ...(check.dtype ? [check.dtype] : []), check.whole]);
+    const status: ShapeCheckStatus = statuses.includes('mismatch')
+        ? 'mismatch'
+        : statuses.every((s) => s === 'confirmed')
+        ? 'confirmed'
+        : statuses.every((s) => s === 'unverified')
+        ? 'unverified'
+        : 'partial';
+
+    // The ranges: each tensor's innermost brackets in the text, in order.
+    const ranges: ShapeCommentCheck['ranges'] = [];
+    const groups = [...written.matchAll(/((?:[A-Za-z][A-Za-z0-9]*)?)\[([^\[\]]*)\]/g)];
+    if (text !== undefined && groups.length === textTensors.length) {
+        groups.forEach((group, index) => {
+            const check = textTensors[index];
+            const open = shapeStart! + group.index! + group[1].length;
+            const dims = dimRanges(group[2]);
+            if (check.dtype && group[1]) {
+                ranges.push({ start: shapeStart! + group.index!, end: open, status: check.dtype, kind: 'dtype' });
+            }
+            if (dims.length === check.dims.length) {
+                dims.forEach((range, dimIndex) =>
+                    ranges.push({
+                        start: open + 1 + range.start,
+                        end: open + 1 + range.end,
+                        status: check.dims[dimIndex],
+                        kind: 'dim',
+                    })
+                );
+            }
+            const bracketStatus = check.whole;
+            ranges.push({ start: open, end: open + 1, status: bracketStatus, kind: 'bracket' });
+            ranges.push({
+                start: open + 1 + group[2].length,
+                end: open + 2 + group[2].length,
+                status: bracketStatus,
+                kind: 'bracket',
+            });
+        });
+        ranges.sort((a, b) => a.start - b.start);
+    }
+
+    const known = pair.inferred.every((value) => value !== undefined);
+    let inferred: string | undefined;
+    if (known) {
+        const texts = pair.inferred as string[];
+        const same = texts.length > 1 && texts.every((t) => t === texts[0]);
+        inferred = texts.length === 1 ? texts[0] : same ? `each ${texts[0]}` : texts.join(', ');
+    }
+    return {
+        start: shapeStart,
+        end: pair.end,
+        written,
+        inferred,
+        status,
+        ranges,
+        detail: textTensors.find((check) => check.detail)?.detail,
+    };
+}
+
+// Every written shape comment of a file, checked: trailing comments on assignments, arguments and
+// returns, `out:` lines and `) -> T:  # [..]` comments. Inferred texts in the project's style.
+export function getShapeCommentChecks(
+    parseTree: ModuleNode,
+    getType: (node: ExpressionNode) => Type | undefined,
+    text: string | undefined,
+    separator: ShapeSeparator | undefined
+): ShapeCommentCheck[] {
+    if (!separator) {
+        return [];
+    }
+    markerSeparator = separator;
+    try {
+        const checks: ShapeCommentCheck[] = [];
+        const add = (pair: CommentPair | undefined) => {
+            const check = pair ? checkPair(pair, text) : undefined;
+            if (check) {
+                checks.push(check);
+            }
+        };
+        const visit = (node: ParseNode) => {
+            if (node.nodeType === ParseNodeType.Assignment) {
+                add(assignmentPair(node, getType));
+            } else if (node.nodeType === ParseNodeType.Argument) {
+                add(argPair(node, getType));
+            } else if (node.nodeType === ParseNodeType.Return) {
+                add(returnPair(node, getType));
+            } else if (node.nodeType === ParseNodeType.Function) {
+                add(outPair(node, getType));
+            }
+            getChildNodes(node).forEach((child) => child && visit(child));
+        };
+        visit(parseTree);
+        return checks.sort((a, b) => a.start - b.start);
+    } finally {
+        markerSeparator = undefined;
+    }
+}
+
+// The edits that fill a file's `[?]` markers the fork works out: the whole `[?]` replaced by what
+// the editor would show in its place (`[B, T, 1]`, `L * [[B, T]]`, `each [B, T]`). Markers the
+// fork can't work out stay.
+export interface ShapeFill {
+    start: number;
+    end: number;
+    text: string;
+}
+
+export function getShapeFills(
+    parseTree: ModuleNode,
+    getType: (node: ExpressionNode) => Type | undefined,
+    separator: ShapeSeparator | undefined,
+    text: string
+): ShapeFill[] {
+    return getShapeMarkers(parseTree, getType, separator)
+        .filter((marker) => marker.text !== '?' && text.slice(marker.offset - 1, marker.offset + 2) === '[?]')
+        .map((marker) => ({
+            start: marker.offset - 1,
+            end: marker.offset + 2,
+            text: `${marker.prefix ?? ''}[${marker.text}]${marker.suffix ?? ''}`,
+        }));
+}
+
+// The texts with edits applied (edits that don't overlap, any order).
+export function applyShapeEdits(text: string, edits: ShapeFill[]): string {
+    return [...edits]
+        .sort((a, b) => b.start - a.start)
+        .reduce((result, edit) => result.slice(0, edit.start) + edit.text + result.slice(edit.end), text);
+}
+
 // An argument's type before its shape comment was applied (`stack=torch.stack(parts),  # [..]`),
 // which the redundant check compares the comment with.
 const unshapedArgTypes = new WeakMap<ArgumentNode, Type>();
@@ -4303,6 +4733,10 @@ export function getRedundantArgShapeComment(
     node: ArgumentNode,
     getType: (node: ExpressionNode) => Type | undefined
 ): RedundantShapeComment | undefined {
+    return redundantFromPair(argPair(node, getType));
+}
+
+function argPair(node: ArgumentNode, getType: (node: ExpressionNode) => Type | undefined): CommentPair | undefined {
     const comment = node.d.shapeComment;
     if (
         !comment ||
@@ -4318,10 +4752,13 @@ export function getRedundantArgShapeComment(
     // Evaluating the argument records its type from before the comment.
     getType(node.d.valueExpr);
     const unshaped = unshapedArgTypes.get(node);
-    if (!unshaped || !specAgrees(comment.specs[0], specTextOf(unshaped))) {
-        return undefined;
-    }
-    return { start: comment.commentStart, end: comment.commentEnd, shape: ShapeComment.writeSpecs(comment) };
+    return {
+        start: comment.commentStart,
+        end: comment.commentEnd,
+        comment,
+        written: comment.specs,
+        inferred: [unshaped ? specTextOf(unshaped) : undefined],
+    };
 }
 
 function collectTargets(node: ExpressionNode, targets: ExpressionNode[]) {

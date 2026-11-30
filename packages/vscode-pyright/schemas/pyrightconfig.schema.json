@@ -505,6 +505,11 @@
       "title": "Controls reporting of tensor shape comments written in the other style than shapeSeparator",
       "default": "none"
     },
+    "reportShapeMismatch": {
+      "$ref": "#/definitions/diagnostic",
+      "title": "Controls reporting of tensor shape comments that disagree with the shape the checker works out",
+      "default": "error"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/diagnostic",
       "title": "Controls reporting of '# type: ignore' comments that have no effect'",
@@ -951,6 +956,9 @@
     "reportShapeCommentStyle": {
       "$ref": "#/definitions/reportShapeCommentStyle"
     },
+    "reportShapeMismatch": {
+      "$ref": "#/definitions/reportShapeMismatch"
+    },
     "reportUnnecessaryTypeIgnoreComment": {
       "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"
     },
@@ -1352,6 +1360,9 @@
           },
           "reportShapeCommentStyle": {
             "$ref": "#/definitions/reportShapeCommentStyle"
+          },
+          "reportShapeMismatch": {
+            "$ref": "#/definitions/reportShapeMismatch"
           },
           "reportUnnecessaryTypeIgnoreComment": {
             "$ref": "#/definitions/reportUnnecessaryTypeIgnoreComment"

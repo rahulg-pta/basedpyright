@@ -7,7 +7,7 @@
 import assert from 'assert';
 import * as path from 'path';
 
-import { getShapeMarkers } from '../analyzer/tensorShapes';
+import { applyShapeEdits, getShapeCommentChecks, getShapeFills, getShapeMarkers } from '../analyzer/tensorShapes';
 import { ConfigOptions } from '../common/configOptions';
 import { convertOffsetToPosition } from '../common/positionUtils';
 import { Uri } from '../common/uri/uri';
@@ -54,4 +54,51 @@ test('a # [?] marker gets the shape worked out for the line', () => {
         '79: [B, T]', // a list: `[[B, T]]`
         '80: each B, T', // a tuple value whose elements agree: `each [B, T]`
     ]);
+});
+
+test('written shape comments are checked dim by dim; [?] markers fill', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const program = createProgram(configOptions);
+    const fileUri = UriEx.file(resolveSampleFilePath(path.join('based_tensor_shapes', 'shape_checks.py')));
+    program.setTrackedFiles([fileUri]);
+    const parseResults = program.getParseResults(fileUri)!;
+    const evaluator = program.evaluator!;
+    const text = parseResults.text;
+    const getType = (node: Parameters<typeof evaluator.getType>[0]) => evaluator.getType(node);
+    const lineOf = (offset: number) => convertOffsetToPosition(offset, parseResults.tokenizerOutput.lines).line + 1;
+
+    // Each check: line, status, the written text, and its dims' statuses (c, u, m) as written.
+    const checks = getShapeCommentChecks(parseResults.parserOutput.parseTree, getType, text, 'comma').map((check) => {
+        const dims = check.ranges
+            .filter((range) => range.kind !== 'bracket')
+            .map((range) => `${text.slice(range.start, range.end)}:${range.status[0]}`)
+            .join(' ');
+        return `${lineOf(check.start)} ${check.status} ${check.written} ${dims}`;
+    });
+    const fills = getShapeFills(parseResults.parserOutput.parseTree, getType, 'comma', text);
+    const filled = applyShapeEdits(text, fills).split('\n');
+    program.dispose();
+
+    assert.deepStrictEqual(checks, [
+        '11 confirmed [B, T, 1] B:c T:c 1:c',
+        '12 partial [C, B, T, D] C:u B:c T:c D:c', // stack of a list: [_, B, T, D]
+        '13 partial [B, T] B:u T:c', // batch_size may be what B names
+        '14 unverified [B, T] B:u T:u', // B may be 2
+        '15 unverified [K] K:u', // a mask's count: [_]
+        '16 mismatch [B, T, D] B:c T:c D:m', // keepdim's 1
+        '17 mismatch [B, T, D] B:m T:m D:m', // another rank
+        '18 mismatch [2, 4] 2:c 4:m',
+        '19 mismatch [B, T, V] B:c T:c V:m',
+        '20 mismatch long[B, T, D] long:m B:c T:c D:c',
+        '21 mismatch [B, T, D] B:m T:m D:m', // a list, not a tensor
+        '22 confirmed each [B, T, D] B:c T:c D:c',
+        '23 partial [B, T, D], [K] B:c T:c D:c K:u',
+        '31 confirmed [B, T, D] B:c T:c D:c', // an `out:` line
+        '37 mismatch [B, D] B:m D:m',
+        '43 mismatch [B, T] B:m T:m', // a return's comment
+    ]);
+    assert.strictEqual(filled[23], '    m = x.mean(-1)  # [B, T]');
+    assert.strictEqual(filled[24], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays
 });

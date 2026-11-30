@@ -402,6 +402,10 @@ export interface DiagnosticRuleSet {
     // space project, [B T] in a comma project)?
     reportShapeCommentStyle: DiagnosticLevel;
 
+    // A written shape comment the fork works out differently (`# [B, T, V]` where it works out
+    // [B, T, E]): another number or name, another rank, another kind of value.
+    reportShapeMismatch: DiagnosticLevel;
+
     // Report cases where the removal of a "# type: ignore" or "# pyright: ignore"
     // comment would have no effect.
     reportUnnecessaryTypeIgnoreComment: DiagnosticLevel;
@@ -567,6 +571,7 @@ export function getDiagLevelDiagnosticRules() {
         DiagnosticRule.reportUnusedExpression,
         DiagnosticRule.reportRedundantShapeComment,
         DiagnosticRule.reportShapeCommentStyle,
+        DiagnosticRule.reportShapeMismatch,
         DiagnosticRule.reportUnnecessaryTypeIgnoreComment,
         DiagnosticRule.reportMatchNotExhaustive,
         DiagnosticRule.reportUnreachable,
@@ -706,6 +711,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExpression: 'none',
         reportRedundantShapeComment: 'none',
         reportShapeCommentStyle: 'none',
+        reportShapeMismatch: 'error',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -829,6 +835,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExpression: 'warning',
         reportRedundantShapeComment: 'none',
         reportShapeCommentStyle: 'none',
+        reportShapeMismatch: 'error',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -953,6 +960,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExpression: 'warning',
         reportRedundantShapeComment: 'none',
         reportShapeCommentStyle: 'none',
+        reportShapeMismatch: 'error',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'none',
         reportUnreachable: 'hint',
@@ -1076,6 +1084,7 @@ export const getRecommendedDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedExpression: 'warning',
     reportRedundantShapeComment: 'none',
     reportShapeCommentStyle: 'none',
+    reportShapeMismatch: 'error',
     reportUnnecessaryTypeIgnoreComment: 'warning',
     reportMatchNotExhaustive: 'warning',
     reportImplicitOverride: 'warning',
@@ -1196,6 +1205,7 @@ export const getAllDiagnosticRuleSet = (): DiagnosticRuleSet => ({
     reportUnusedExpression: 'error',
     reportRedundantShapeComment: 'none',
     reportShapeCommentStyle: 'none',
+    reportShapeMismatch: 'error',
     reportUnnecessaryTypeIgnoreComment: 'error',
     reportMatchNotExhaustive: 'error',
     reportImplicitOverride: 'error',
@@ -1317,6 +1327,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         reportUnusedExpression: 'error',
         reportRedundantShapeComment: 'none',
         reportShapeCommentStyle: 'none',
+        reportShapeMismatch: 'error',
         reportUnnecessaryTypeIgnoreComment: 'none',
         reportMatchNotExhaustive: 'error',
         reportUnreachable: 'hint',

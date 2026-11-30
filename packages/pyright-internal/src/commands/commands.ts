@@ -25,4 +25,11 @@ export const enum Commands {
     // extension to draw: [{ line, character, text }], the position of each `?`.
     tensorShapes = 'basedpyright.tensorShapes',
     redundantShapeComments = 'basedpyright.redundantShapeComments',
+
+    // Every written shape comment of a file, checked dim by dim against what the fork works out
+    // (confirmed, unverified, mismatch), for an editor extension to draw.
+    shapeChecks = 'basedpyright.shapeChecks',
+
+    // The edits that fill a file's `[?]` markers the fork works out: [{ start, end, text }].
+    fillShapes = 'basedpyright.fillShapes',
 }

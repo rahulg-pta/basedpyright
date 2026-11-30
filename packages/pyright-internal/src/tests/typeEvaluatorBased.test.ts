@@ -406,6 +406,8 @@ test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    // Comments that override what the code gives, on purpose.
+    configOptions.diagnosticRuleSet.reportShapeMismatch = 'none';
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/sample.py'], configOptions);
     validateResults(analysisResults, 0);
 });
@@ -441,6 +443,8 @@ test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    // Comments that override what the code gives, on purpose.
+    configOptions.diagnosticRuleSet.reportShapeMismatch = 'none';
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/dtypes.py'], configOptions);
     validateResults(analysisResults, 0);
 });
@@ -496,6 +500,31 @@ test('without shapeSeparator the fork shows no shapes', () => {
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
     const results = typeAnalyzeSampleFiles(['based_tensor_shapes/no_shape_style.py'], configOptions);
     validateResults(results, 0);
+});
+
+test('reportShapeMismatch: a shape comment that disagrees with the code', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const results = typeAnalyzeSampleFiles(['based_tensor_shapes/shape_checks.py'], configOptions);
+    const lines = results[0].errors
+        .filter((error) => error.getRule() === DiagnosticRule.reportShapeMismatch)
+        .map((error) => `${error.range.start.line + 1}: ${error.message}`);
+    assert.deepStrictEqual(lines, [
+        '16: Shape comment "[B, T, D]" disagrees with the code: the fork works out [B, T, 1] (D vs 1)',
+        '17: Shape comment "[B, T, D]" disagrees with the code: the fork works out [B, T] (3 dims vs 2)',
+        '18: Shape comment "[2, 4]" disagrees with the code: the fork works out [2, 3] (4 vs 3)',
+        '19: Shape comment "[B, T, V]" disagrees with the code: the fork works out [B, T, D] (V vs D)',
+        '20: Shape comment "long[B, T, D]" disagrees with the code: the fork works out bool[B, T, D] (long vs bool)',
+        '21: Shape comment "[B, T, D]" disagrees with the code: the fork works out [[B, T, D]] ([[B, T, D]] is not one tensor)',
+        '37: Shape comment "[B, D]" disagrees with the code: the fork works out [B, T, D] (2 dims vs 3)',
+        '43: Shape comment "[B, T]" disagrees with the code: the fork works out [B, T, D] (2 dims vs 3)',
+    ]);
+
+    // Without a shape style, no shapes and no checks.
+    configOptions.diagnosticRuleSet.shapeSeparator = undefined;
+    const offResults = typeAnalyzeSampleFiles(['based_tensor_shapes/shape_checks.py'], configOptions);
+    assert.strictEqual(offResults[0].errors.filter((e) => e.getRule() === DiagnosticRule.reportShapeMismatch).length, 0);
 });
 
 test('reportRedundantShapeComment: a shape comment the fork works out anyway', () => {
