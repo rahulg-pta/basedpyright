@@ -126,6 +126,7 @@ export interface EditableProgram extends ProgramView {
     addInterimFile(uri: Uri): void;
     setFileOpened(fileUri: Uri, version: number | null, contents: string, options?: prog.OpenFileOptions): void;
     updateChainedUri(fileUri: Uri, chainedUri: Uri | undefined): void;
+    markFilesDirty(fileUris: Uri[], evenIfContentsAreSame: boolean): void;
 }
 
 // Mutable wrapper around a program. Allows the FG thread to forward this request to the BG thread

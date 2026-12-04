@@ -48,6 +48,8 @@ The following settings control the *environment* in which basedpyright will chec
 
 - <a name="shapeSeparator"></a> **shapeSeparator** [string, optional]: How tensor shapes print: `"comma"` (`Tensor[B, T]`) or `"space"` (`Tensor[B T]`). Shape comments are read in either style. Without this setting no shapes, dtypes or layer signatures are shown. [`reportShapeCommentStyle`](#reportShapeCommentStyle) reports comments written in the other style.
 
+- <a name="updateShapeComments"></a> **updateShapeComments** [boolean]: Whether saving a file in the editor rewrites the tensor shape comments that the code has outgrown: when `topk(5)` becomes `topk(4)`, the comment `# [5]` becomes `# [4]`. Only comments that matched the code before it changed are rewritten; `out:` lines and comments that never matched are left alone. The editor has to run the `source.fillShapes` code action on save. Has no effect on the CLI. The default value is `false`.
+
 - <a name="baselineFile"></a> **baselineFile** [path, optional]: Path to a baseline file that contains a list of diagnostics that should be ignored. defaults to `./.basedpyright/baseline.json`. [more info](../benefits-over-pyright/baseline.md)
 
 ### Discouraged settings

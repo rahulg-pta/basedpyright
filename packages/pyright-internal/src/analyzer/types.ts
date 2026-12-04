@@ -909,6 +909,11 @@ export interface ClassDetailsPriv {
     // shapes read with them, cache.logits is [≤batch, T, V].
     tensorDimSizes?: Map<string, string> | undefined;
 
+    // What torch's x.topk(5), x.max(-1), x.sort() and the like return (a torch.return_types tuple
+    // of two tensors): each field's tensor with its shape, in order (values, indices). Unpacking,
+    // indexing and reading a field give these. Part of the type's identity, like the shape.
+    tensorFields?: Map<string, Type> | undefined;
+
     // A callable instance's (an nn.Module's) tensor signature, from a signature comment
     // (`self.lm_head = nn.Linear(E, V)  # ([..., E]) -> [..., V]`): the text as printed.
     // A call matches its arguments' shapes against the inputs and gives the outputs. Prints
@@ -1261,6 +1266,12 @@ export namespace ClassType {
         return newClassType;
     }
 
+    export function cloneForTensorFields(classType: ClassType, fields: Map<string, Type> | undefined): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorFields = fields;
+        return newClassType;
+    }
+
     export function cloneForTensorSignature(classType: ClassType, signature: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorSignature = signature;
@@ -1289,6 +1300,20 @@ export namespace ClassType {
         // A tensor's shape counts as well.
         if (type1.priv.tensorShape !== type2.priv.tensorShape || type1.priv.tensorDtype !== type2.priv.tensorDtype) {
             return false;
+        }
+        const fields1 = type1.priv.tensorFields;
+        const fields2 = type2.priv.tensorFields;
+        if (fields1 || fields2) {
+            if (
+                !fields1 ||
+                !fields2 ||
+                [...fields1].some(([name, field]) => {
+                    const other = fields2.get(name);
+                    return !other || !isTypeSame(field, other, options, recursionCount);
+                })
+            ) {
+                return false;
+            }
         }
         // A module's signature counts only when both have one: every nn.Linear gets one from its
         // arguments, and assert_type(layer, nn.Linear) still holds.
@@ -4481,6 +4506,25 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                     ClassType.cloneForTensorSignature(type, undefined),
                     undefined
                 );
+                return;
+            }
+
+            // Two topk results with different shapes are one, each field what both agree on.
+            if (
+                (type.priv.tensorFields || typeToAdd.priv.tensorFields) &&
+                isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
+            ) {
+                const otherFields = typeToAdd.priv.tensorFields;
+                const fields =
+                    type.priv.tensorFields && otherFields
+                        ? new Map(
+                              [...type.priv.tensorFields].map(([name, field]): [string, Type] => [
+                                  name,
+                                  combineTypes([field, otherFields.get(name) ?? field]),
+                              ])
+                          )
+                        : undefined;
+                unionType.priv.subtypes[i] = ClassType.cloneForTensorFields(type, fields);
                 return;
             }
 

@@ -46,6 +46,8 @@ import version from './version.json';
 import { PartialStubService } from './partialStubService';
 import { Commands } from './commands/commands';
 import { getRedundantShapeComments, getShapeCommentChecks, getShapeFills, getShapeMarkers } from './analyzer/tensorShapes';
+import { EditableProgram } from './common/extensibility';
+import { MatchedShapeComment, getShapeUpdates, hasStaleShapes } from './analyzer/shapeUpdates';
 import { convertOffsetToPosition } from './common/positionUtils';
 
 const maxAnalysisTimeInForeground = { openFilesTimeInMs: 50, noOpenFilesTimeInMs: 200 };
@@ -111,6 +113,7 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                     Commands.redundantShapeComments,
                     Commands.shapeChecks,
                     Commands.fillShapes,
+                    Commands.updateShapes,
                 ],
             },
             connection
@@ -324,6 +327,9 @@ export abstract class RealLanguageServer extends LanguageServerBase {
         if (params.command === Commands.fillShapes) {
             return this._getShapeFills(params, token);
         }
+        if (params.command === Commands.updateShapes) {
+            return this._getShapeUpdates(params, token);
+        }
         return this.controller.execute(params, token);
     }
 
@@ -462,6 +468,32 @@ export abstract class RealLanguageServer extends LanguageServerBase {
                 text: fill.text,
             }));
         }, token);
+    }
+
+    // Shape comments that matched before the code changed, brought up to date (updateShapeComments).
+    private async _getShapeUpdates(params: ExecuteCommandParams, token: CancellationToken) {
+        const files = params.arguments?.[0] as { uri: string; comments: MatchedShapeComment[] }[] | undefined;
+        if (!Array.isArray(files) || files.length === 0) {
+            return [];
+        }
+        const matched = files.map((file) => ({
+            uri: this.convertLspUriStringToUri(file.uri),
+            lspUri: file.uri,
+            comments: file.comments,
+        }));
+        const workspace = await this.getWorkspaceForFile(matched[0].uri);
+        if (workspace.disableLanguageServices) {
+            return [];
+        }
+        const updates = await workspace.service.run(
+            (program) =>
+                // Nothing to do is the usual answer, and it leaves the program as it is.
+                program.configOptions.diagnosticRuleSet.updateShapeComments && hasStaleShapes(program, matched)
+                    ? getShapeUpdates(program as EditableProgram, matched)
+                    : [],
+            token
+        );
+        return updates.map((update) => ({ ...update, uri: matched[update.file].lspUri }));
     }
 
     protected isLongRunningCommand(command: string): boolean {

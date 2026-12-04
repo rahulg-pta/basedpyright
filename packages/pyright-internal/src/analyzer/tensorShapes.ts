@@ -35,7 +35,7 @@ import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
 import { ClassType, FunctionType, OverloadedType, Type, isAnyOrUnknown, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
-import { doForEachSubtype, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
+import { doForEachSubtype, getSpecializedTupleType, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
 import { Shape, ShapeSeparator, parseShape, restyleShape, splitTopLevel } from './shapeText';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
@@ -462,7 +462,9 @@ export function getDimReadBy(node: ExpressionNode, context: ShapeInferenceContex
 // can later hold tensors of other shapes (`xs = [a]; xs.append(b)`). Tuples keep them.
 export function removeTensorShapes(type: Type): Type {
     return mapSubtypes(type, (subtype) =>
-        isClassInstance(subtype) && (subtype.priv.tensorShape !== undefined || subtype.priv.tensorDtype !== undefined)
+        isClassInstance(subtype) && subtype.priv.tensorFields
+            ? ClassType.cloneForTensorFields(subtype, undefined)
+            : isClassInstance(subtype) && (subtype.priv.tensorShape !== undefined || subtype.priv.tensorDtype !== undefined)
             ? ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(subtype, undefined), undefined)
             : subtype
     );
@@ -1941,6 +1943,10 @@ const classLosses = new Set(['cross_entropy', 'nll_loss']);
 // operator or an attribute of a tensor. A call's result loses any shape it got some other way
 // (a generic function returns its argument's type, but not necessarily its shape).
 export function inferTensorShape(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
+    const field = tensorFieldOf(node, context);
+    if (field) {
+        return field;
+    }
     const fieldSized = withFieldDimSizes(node, resultType, context);
     if (fieldSized) {
         return fieldSized;
@@ -1986,6 +1992,12 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
             return isClassInstance(shaped) && shaped.priv.tensorShape !== undefined ? shaped : resultType;
         }
     }
+    if (node.nodeType === ParseNodeType.Call) {
+        const withFields = withTensorFields(node, resultType, context);
+        if (withFields) {
+            return withFields;
+        }
+    }
     if (!isClassInstance(resultType) || !ClassType.isShapedArray(resultType)) {
         return node.nodeType === ParseNodeType.Call ? removeTensorShapesInTuple(resultType) : resultType;
     }
@@ -2013,6 +2025,111 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         result = ClassType.cloneForTensorDtype(result, dtype.dtype);
     }
     return result;
+}
+
+// x.topk(5).indices: the field's tensor.
+function tensorFieldOf(node: ExpressionNode, context: ShapeInferenceContext): Type | undefined {
+    if (node.nodeType !== ParseNodeType.MemberAccess) {
+        return undefined;
+    }
+    const owner = context.getType(node.d.leftExpr);
+    return isClassInstance(owner) ? owner.priv.tensorFields?.get(node.d.member.d.value) : undefined;
+}
+
+// The operations that return two tensors of one shape (torch.return_types.topk, ...), with where
+// their dim and keepdim arguments are (after the tensor) and the dim without one.
+const pairMethods: Record<string, { dim: number; keepdim?: number; defaultDim?: number }> = {
+    topk: { dim: 1, defaultDim: -1 },
+    sort: { dim: 0, defaultDim: -1 },
+    cummax: { dim: 0 },
+    cummin: { dim: 0 },
+    max: { dim: 0, keepdim: 1 },
+    min: { dim: 0, keepdim: 1 },
+    median: { dim: 0, keepdim: 1 },
+    nanmedian: { dim: 0, keepdim: 1 },
+    mode: { dim: 0, keepdim: 1, defaultDim: -1 },
+    kthvalue: { dim: 1, keepdim: 2, defaultDim: -1 },
+    aminmax: { dim: -1, keepdim: -1 },
+};
+
+// x.topk(5), torch.max(x, dim=-1): both fields' shapes, the values in the tensor's dtype and the
+// indices long (aminmax gives values twice).
+function withTensorFields(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    if (!isClassInstance(resultType) || !resultType.shared.fullName.startsWith('torch.return_types.')) {
+        return undefined;
+    }
+    const name = resultType.shared.name;
+    const method = Object.prototype.hasOwnProperty.call(pairMethods, name) ? pairMethods[name] : undefined;
+    const tupleArgs = getSpecializedTupleType(resultType)?.priv.tupleTypeArgs;
+    if (!method || tupleArgs?.length !== 2) {
+        return undefined;
+    }
+    const inference = new ShapeInference(context);
+    const callee = node.d.leftExpr;
+    let tensor: ExpressionNode | undefined;
+    let args: Args | undefined;
+    if (callee.nodeType === ParseNodeType.MemberAccess && inference.isTensor(callee.d.leftExpr)) {
+        tensor = callee.d.leftExpr;
+        args = getArgs(node.d.args);
+    } else if (getTorchFunctionName(node, inference) === name) {
+        args = getArgs(node.d.args);
+        tensor = args && getArg(args, 0, 'input');
+        if (args && tensor === args.positional[0]) {
+            args.positional = args.positional.slice(1);
+        }
+    }
+    if (!tensor || !args) {
+        return undefined;
+    }
+
+    const shape = inference.shapeOf(tensor);
+    const result = shape && pairShape(name, method, shape, args, inference);
+    const text = result && formatShape(result);
+    const withShape = (type: Type, dtype: string | undefined) =>
+        isClassInstance(type) && ClassType.isTorchTensor(type)
+            ? ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(type, text), dtype)
+            : type;
+    const own = inference.dtypeOf(tensor);
+    const isMinMax = name === 'aminmax';
+    return ClassType.cloneForTensorFields(
+        resultType,
+        new Map([
+            [isMinMax ? 'min' : 'values', withShape(tupleArgs[0].type, own)],
+            [isMinMax ? 'max' : 'indices', withShape(tupleArgs[1].type, isMinMax ? own : 'long')],
+        ])
+    );
+}
+
+function pairShape(
+    name: string,
+    method: { dim: number; keepdim?: number; defaultDim?: number },
+    shape: Shape,
+    args: Args,
+    inference: ShapeInference
+): Shape | undefined {
+    const dimArg = getArg(args, method.dim, 'dim', 'axis');
+    if (name === 'sort' || name === 'cummax' || name === 'cummin') {
+        return shape;
+    }
+    const axis = dimArg ? inference.intOf(dimArg) : method.defaultDim;
+    if (name === 'topk') {
+        const index = axis === undefined ? undefined : normalizeAxis(axis, shape.dims.length);
+        const k = getArg(args, 0, 'k');
+        if (index === undefined || !k) {
+            return undefined;
+        }
+        const size = inference.sizeText(k) ?? unknownDim;
+        return { dims: shape.dims.map((dim, i) => (i === index ? size : dim)), sep: shape.sep };
+    }
+    const keepdim = inference.boolOf(getArg(args, method.keepdim ?? -1, 'keepdim', 'keepdims'), false);
+    if (dimArg || method.defaultDim === undefined) {
+        return inference.reduce(shape, dimArg, keepdim);
+    }
+    // No dim given: the last one.
+    if (keepdim === undefined) {
+        return undefined;
+    }
+    return { dims: [...shape.dims.slice(0, -1), ...(keepdim && shape.dims.length > 0 ? ['1'] : [])], sep: shape.sep };
 }
 
 // What iterating a shaped tensor gives: a tensor of its rows' shape and its dtype.
@@ -2280,6 +2397,10 @@ function inferDtype(node: ExpressionNode, inference: ShapeInference): DtypeResul
         }
 
         case ParseNodeType.Index: {
+            // An element of a list or tuple keeps its own.
+            if (!inference.isTensor(node.d.leftExpr)) {
+                return undefined;
+            }
             return { dtype: inference.dtypeOf(node.d.leftExpr) };
         }
 
@@ -3184,7 +3305,9 @@ function shapeTextsOf(type: Type, depth = 0): string[] {
         if (!isClassInstance(subtype)) {
             return;
         }
-        if (ClassType.isShapedArray(subtype)) {
+        if (subtype.priv.tensorFields) {
+            subtype.priv.tensorFields.forEach((field) => texts.push(...shapeTextsOf(field, depth + 1)));
+        } else if (ClassType.isShapedArray(subtype)) {
             if (subtype.priv.tensorShape !== undefined) {
                 texts.push(subtype.priv.tensorShape);
             }
@@ -3205,6 +3328,13 @@ function withDimSizes(type: Type, sizes: Map<string, string>, depth = 0): Type {
     return mapSubtypes(type, (subtype) => {
         if (!isClassInstance(subtype)) {
             return subtype;
+        }
+        if (subtype.priv.tensorFields) {
+            const fields = [...subtype.priv.tensorFields].map(([name, field]): [string, Type] => [
+                name,
+                withDimSizes(field, sizes, depth + 1),
+            ]);
+            return ClassType.cloneForTensorFields(subtype, new Map(fields));
         }
         if (ClassType.isShapedArray(subtype)) {
             if (subtype.priv.tensorShape === undefined) {
@@ -4133,7 +4263,10 @@ function writtenAgrees(written: TensorText, inferred: TensorText | undefined): b
 // The texts of the `count` values unpacking a value of this type gives: a tuple's elements, the
 // rows of a shaped tensor, or the element of a generator or another iterable.
 function elementTexts(type: Type | undefined, count: number): (string | undefined)[] | undefined {
-    if (!type || !isClassInstance(type)) {
+    if (type && isClassInstance(type) && type.priv.tensorFields) {
+        type = getSpecializedTupleType(type);
+    }
+    if (!type || !isClass(type)) {
         return undefined;
     }
     if (isTupleClass(type) && type.priv.tupleTypeArgs) {
@@ -4353,7 +4486,17 @@ export interface ShapeCommentCheck {
     status: ShapeCheckStatus;
 
     // One range per dim, per dtype and per bracket (whose status is its tensor's as a whole).
-    ranges: { start: number; end: number; status: ShapeDimStatus; kind: 'dim' | 'dtype' | 'bracket' }[];
+    // `inferred`: the dim or dtype the fork works out in its place, when the ranks agree.
+    ranges: {
+        start: number;
+        end: number;
+        status: ShapeDimStatus;
+        kind: 'dim' | 'dtype' | 'bracket';
+        inferred?: string | undefined;
+    }[];
+
+    // An `out:` line or a `) -> T:  # [..]` comment: what a function promises, not what a line gives.
+    isPromise?: boolean | undefined;
 
     // What disagrees, for the message: `V` vs `E` at dim 3, rank 3 vs 4.
     detail?: string | undefined;
@@ -4408,6 +4551,8 @@ interface TensorCheck {
     dtype?: ShapeDimStatus | undefined;
     whole: ShapeDimStatus;
     detail?: string | undefined;
+    inferredDims?: string[] | undefined;
+    inferredDtype?: string | undefined;
 }
 
 function checkTensor(written: { shape: string; dtype?: string | undefined }, inferred: ShapeSpec | undefined | 'conflict'): TensorCheck {
@@ -4454,7 +4599,7 @@ function checkTensor(written: { shape: string; dtype?: string | undefined }, inf
         : statuses.every((status) => status === 'confirmed')
         ? 'confirmed'
         : 'unverified';
-    return { dims, dtype, whole, detail };
+    return { dims, dtype, whole, detail, inferredDims: inferredShape.dims, inferredDtype: inferred.dtype };
 }
 
 // The tensors of a written spec, left to right as the text writes them, each checked against the
@@ -4579,6 +4724,13 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
                 dtype: first.dtype !== undefined ? merge(all.map((check) => check.dtype!)) : undefined,
                 whole: merge(all.map((check) => check.whole)),
                 detail: all.find((check) => check.detail)?.detail,
+                // What every value has.
+                inferredDims: all.every((check) => check.inferredDims?.join() === first.inferredDims?.join())
+                    ? first.inferredDims
+                    : undefined,
+                inferredDtype: all.every((check) => check.inferredDtype === first.inferredDtype)
+                    ? first.inferredDtype
+                    : undefined,
             });
         });
     } else {
@@ -4606,7 +4758,13 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
             const open = shapeStart! + group.index! + group[1].length;
             const dims = dimRanges(group[2]);
             if (check.dtype && group[1]) {
-                ranges.push({ start: shapeStart! + group.index!, end: open, status: check.dtype, kind: 'dtype' });
+                ranges.push({
+                    start: shapeStart! + group.index!,
+                    end: open,
+                    status: check.dtype,
+                    kind: 'dtype',
+                    inferred: check.inferredDtype,
+                });
             }
             if (dims.length === check.dims.length) {
                 dims.forEach((range, dimIndex) =>
@@ -4615,6 +4773,7 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
                         end: open + 1 + range.end,
                         status: check.dims[dimIndex],
                         kind: 'dim',
+                        inferred: check.inferredDims?.[dimIndex],
                     })
                 );
             }
@@ -4662,10 +4821,10 @@ export function getShapeCommentChecks(
     markerSeparator = separator;
     try {
         const checks: ShapeCommentCheck[] = [];
-        const add = (pair: CommentPair | undefined) => {
+        const add = (pair: CommentPair | undefined, isPromise = false) => {
             const check = pair ? checkPair(pair, text) : undefined;
             if (check) {
-                checks.push(check);
+                checks.push({ ...check, isPromise });
             }
         };
         const visit = (node: ParseNode) => {
@@ -4676,7 +4835,7 @@ export function getShapeCommentChecks(
             } else if (node.nodeType === ParseNodeType.Return) {
                 add(returnPair(node, getType));
             } else if (node.nodeType === ParseNodeType.Function) {
-                add(outPair(node, getType));
+                add(outPair(node, getType), /* isPromise */ true);
             }
             getChildNodes(node).forEach((child) => child && visit(child));
         };

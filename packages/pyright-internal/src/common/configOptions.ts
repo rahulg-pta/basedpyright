@@ -453,6 +453,9 @@ export interface DiagnosticRuleSet {
 
     // How shapes print: `"comma"` ([B, T]) or `"space"` ([B T]). Unset, the fork shows no shapes.
     shapeSeparator?: ShapeSeparator | undefined;
+
+    // Whether an editor's save rewrites the shape comments that matched the code before it changed.
+    updateShapeComments?: boolean | undefined;
 }
 
 export function cloneDiagnosticRuleSet(diagSettings: DiagnosticRuleSet): DiagnosticRuleSet {
@@ -1738,6 +1741,15 @@ export class ConfigOptions {
                 console.error(`Config "shapeSeparator" field must be "comma" or "space".`);
             } else {
                 configRuleSet.shapeSeparator = configObj.shapeSeparator;
+            }
+        }
+
+        // Read the config "updateShapeComments".
+        if (configObj.updateShapeComments !== undefined) {
+            if (typeof configObj.updateShapeComments !== 'boolean') {
+                console.error(`Config "updateShapeComments" field must be true or false.`);
+            } else {
+                configRuleSet.updateShapeComments = configObj.updateShapeComments;
             }
         }
 

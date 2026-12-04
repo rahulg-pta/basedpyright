@@ -412,6 +412,15 @@ test('tensor shapes worked out from operations: logp[-1], x.sum(-1), a - b, x[1:
     validateResults(analysisResults, 0);
 });
 
+test('tensor shapes of operations that return two tensors: topk, max(dim), sort', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/topk.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('tensor shapes through layers, from sizes and through einops', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';

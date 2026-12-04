@@ -1062,6 +1062,11 @@
       "title": "How tensor shapes print: \"comma\" ([B, T]) or \"space\" ([B T]). Without it, no shapes are shown.",
       "enum": ["comma", "space"]
     },
+    "updateShapeComments": {
+      "type": "boolean",
+      "title": "On save, rewrite the tensor shape comments that matched the code before it changed (needs the editor's source.fillShapes save action)",
+      "default": false
+    },
     "dims": {
       "type": "object",
       "title": "The project's dims legend: a letter per size variable, so tensor shapes print with letters. Each value is the variable (\"n_head\"), the variable and a definition (\"head_size = E/nh\"), or a definition alone (\"E/nh\"). A module docstring's `dims:` section, with the same entries, overrides it for that file.",

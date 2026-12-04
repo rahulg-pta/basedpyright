@@ -1306,6 +1306,14 @@ export function getSpecializedTupleType(type: Type): ClassType | undefined {
         return classType;
     }
 
+    // torch's x.topk(5): its fields' tensors, with their shapes.
+    if (classType.priv.tensorFields) {
+        return specializeTupleClass(
+            tupleClass,
+            [...classType.priv.tensorFields.values()].map((field) => ({ type: field, isUnbounded: false }))
+        );
+    }
+
     const solution = buildSolutionFromSpecializedClass(classType);
     return applySolvedTypeVars(tupleClass, solution) as ClassType;
 }

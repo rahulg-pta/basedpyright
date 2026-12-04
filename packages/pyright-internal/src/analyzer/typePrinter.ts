@@ -1188,6 +1188,22 @@ function printObjectTypeForClassInternal(
         return `${objName}${dtype}${shape !== undefined ? `[${shape}]` : ''}`;
     }
 
+    // torch's x.topk(5) prints its fields' tensors: topk[Tensor[B, 5], Tensor long[B, 5]].
+    if (shapeSeparator && type.priv.tensorFields) {
+        const fieldTexts = [...type.priv.tensorFields.values()].map((field) =>
+            printTypeInternal(
+                field,
+                printTypeFlags,
+                returnTypeCallback,
+                uniqueNameMap,
+                recursionTypes,
+                recursionCount,
+                importTracker
+            )
+        );
+        return `${objName}[${fieldTexts.join(', ')}]`;
+    }
+
     // A module with a signature comment prints it: Linear([..., E]) -> [..., V].
     if (shapeSeparator && type.priv.tensorSignature !== undefined) {
         return `${objName}${restyleBracketedShapes(type.priv.tensorSignature, shapeSeparator)}`;

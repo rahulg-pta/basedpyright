@@ -32,4 +32,8 @@ export const enum Commands {
 
     // The edits that fill a file's `[?]` markers the fork works out: [{ start, end, text }].
     fillShapes = 'basedpyright.fillShapes',
+
+    // The edits that bring shape comments that used to match up to date with the code, when the
+    // project sets updateShapeComments: (files: [{ uri, comments }]) -> [{ uri, start, end, text }].
+    updateShapes = 'basedpyright.updateShapes',
 }
