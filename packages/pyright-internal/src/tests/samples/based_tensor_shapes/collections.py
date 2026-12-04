@@ -287,3 +287,24 @@ def rest_dims(a: Tensor, b: Tensor, c: Tensor, d: Tensor, e: Tensor):
     reveal_type(lens(d), expected_text="Tensor[..., T, V]")
     reveal_type(two(a, e), expected_text="Tensor[B, T, V]")
     reveal_type(two(a, c), expected_text="Tensor[..., V]")
+
+
+# Several names before the colon share the shape, when they're all parameters.
+def shared(right: Tensor, wrong: Tensor, x: Tensor, y: Tensor, z: Tensor):
+    # right, wrong: long[B], one token id per prompt
+    # x, y: each [B, D]
+    # then, z: [Q]
+    reveal_type(right, expected_text="Tensor long[B]")
+    reveal_type(wrong, expected_text="Tensor long[B]")
+    reveal_type(x, expected_text="Tensor[B, D]")
+    reveal_type(y, expected_text="Tensor[B, D]")
+    reveal_type(z, expected_text="Tensor")
+
+
+def shared_docstring(a: Tensor, b: Tensor):
+    """Both inputs.
+
+    a, b: [B, T]
+    """
+    reveal_type(a, expected_text="Tensor[B, T]")
+    reveal_type(b, expected_text="Tensor[B, T]")

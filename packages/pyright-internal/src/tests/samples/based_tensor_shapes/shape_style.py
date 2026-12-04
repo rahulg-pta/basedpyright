@@ -40,3 +40,8 @@ def lines(a: torch.Tensor):
     # a: [B, T]
     # out: [B T]
     return a
+
+
+def several(a: torch.Tensor, b: torch.Tensor):
+    # a, b: [B, T]
+    return a

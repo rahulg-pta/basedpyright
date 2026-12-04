@@ -501,6 +501,7 @@ test('shapeSeparator "space": every shape prints with spaces; reportShapeComment
         '31:22-30 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a parameter's comment
         '34:9-15 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a docstring's `out:` line
         '40:9-15 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // a top comment line
+        '46:12-18 Shape comment "[B, T]" is in the other style: shapeSeparator is "space"', // several names
     ]);
 });
 

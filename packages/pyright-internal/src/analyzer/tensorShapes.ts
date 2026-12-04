@@ -395,7 +395,7 @@ function getShapeLines(functionNode: FunctionNode): string[] {
 }
 
 // A parameter's shape from its function's docstring or top comments: a line `name: [shape]`,
-// maybe with a dtype (`idx: long[B, T]`).
+// maybe with a dtype (`idx: long[B, T]`). `x, y: [B]` (or `x, y: each [B]`) gives both the shape.
 export interface ParamShape {
     shape: string;
     dtype?: string | undefined;
@@ -414,8 +414,17 @@ export function getParamShapeFromDocstring(paramNode: ParameterNode): ParamShape
     }
     for (const line of getShapeLines(functionNode as FunctionNode)) {
         // `x: [B, T, C] or [B, T - 1, C]` isn't one shape.
-        const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([a-z0-9]*\[[^\]]*\])(?!\s*or\b)/);
-        if (match && match[1] === name) {
+        const match = line.match(
+            /^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*((?:each\s+)?[a-z0-9]*\[[^\]]*\])(?!\s*or\b)/
+        );
+        const names = match?.[1].split(',').map((text) => text.trim());
+        // Several names are parameters sharing a shape only when they all are: prose (`first, x: [..]`) isn't.
+        const params = (functionNode as FunctionNode).d.params;
+        if (
+            match &&
+            names!.includes(name) &&
+            (names!.length === 1 || names!.every((text) => params.some((param) => param.d.name?.d.value === text)))
+        ) {
             const parsed = ShapeComment.parse(match[2]);
             if (parsed && parsed.specs.length === 1 && parsed.specs[0].kind === 'tensor') {
                 return { shape: parsed.shape, dtype: parsed.dtype };
@@ -5041,8 +5050,10 @@ export function getShapeStyleMismatches(parseTree: ModuleNode, separator: ShapeS
         if (node.nodeType === ParseNodeType.Function && node.d.leadingRegion) {
             let offset = node.d.leadingRegion.start;
             for (const line of node.d.leadingRegion.text.split(/(?<=\n)/)) {
-                // `x: [B, T]`, `out: x, y [B, T]`, `# x: long[B, T]`.
-                const match = line.match(/^(\s*(?:#\s*)?[A-Za-z_][A-Za-z0-9_]*\s*:\s*)([^\r\n]*)/);
+                // `x: [B, T]`, `x, y: [B, T]`, `out: x, y [B, T]`, `# x: long[B, T]`.
+                const match = line.match(
+                    /^(\s*(?:#\s*)?[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*:\s*)([^\r\n]*)/
+                );
                 const rest = match?.[2] ?? '';
                 const index = match ? ShapeComment.search(rest) : -1;
                 if (match && index >= 0 && !/[\[\]]/.test(rest.slice(0, index))) {
