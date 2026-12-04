@@ -59,11 +59,21 @@
 //// def named(h: Tensor):
 ////     # h: [N, 3]
 ////     c = [|/*renamed*/scores|](h)
+////
+//// def lens(resid: Tensor) -> Tensor:  # [..., V]
+////     # resid: [..., D]
+////     return resid
+////
+//// def rest(h: Tensor):
+////     # h: [B, T, D]
+////     c = [|/*rest*/lens|](h)
 
 helper.verifyHover('markdown', {
+    // `...` becomes the dims it took; the call line says which.
+    rest: '```python\n(call) lens(Tensor[B, T, D]) -> Tensor[B, T, V]  # ...=[B, T]\n```\n\n\n---\n```python\n(function) def lens(resid: Tensor[..., D]) -> Tensor[..., V]\n```',
     // Names beat numbers: the result keeps the callee's names, the call line shows what they were bound to.
-    // A name replaces the callee's and leads (it's the one in the shape); a number is a value.
-    renamed: '```python\n(call) scores(Tensor[N, 3]) -> Tensor[N, T, V]  # N is B, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
+    // Both are written like keyword arguments, the callee's name first.
+    renamed: '```python\n(call) scores(Tensor[N, 3]) -> Tensor[N, T, V]  # B=N, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
     bound: '```python\n(call) scores(Tensor[2, 3]) -> Tensor[B, T, V]  # B=2, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
     method: '```python\n(call) Tensor[C, V].softmax(-1) -> Tensor[C, V]\n```\n\n\n---\n```python\n(method) def softmax(dim: int) -> Tensor\n```',
     flatten: '```python\n(call) Tensor[C, B, T, 1].flatten(1) -> Tensor[C, B*T]\n```\n\n\n---\n```python\n(method) def flatten(start_dim: int = 0, end_dim: int = -1) -> Tensor\n```',

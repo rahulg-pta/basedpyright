@@ -3177,8 +3177,7 @@ function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInfere
 // val_rows's own names, and long[B, T+1] at this call; val_rows(2, T=6) gives long[2, 7].
 // An int parameter's name becomes the size passed for it (a name, a number or simple
 // arithmetic); one left to its default, or passed something else, keeps its name.
-// What a call's parameters were bound to, for the hover's call line (`# B=2, T=8`,
-// `# batch is n`): every
+// What a call's parameters were bound to, for the hover's call line (`# B=2, n=batch`): every
 // binding, also the numbers that aren't put into the result.
 const callBindings = new WeakMap<CallNode, string[]>();
 
@@ -3191,6 +3190,27 @@ export function getCallBindings(node: CallNode): string[] | undefined {
 // the callee's name, and the call line shows what it was bound to.
 function isNamedSize(size: string): boolean {
     return /[A-Za-z]/.test(size) && !hasUnknownDim(size);
+}
+
+// Joins the dims `...` took in the sizes map (a dim has no `;` in it).
+const restSeparator = ';';
+
+// A parameter's dims lined up with the argument's: a pair for each written dim, and the dims a
+// `...` took. Undefined when they don't line up.
+function alignDims(param: string[], arg: string[]): { pairs: [string, string][]; rest?: string[] } | undefined {
+    const at = param.indexOf('...');
+    if (at < 0) {
+        return param.length === arg.length ? { pairs: param.map((dim, i) => [dim, arg[i]]) } : undefined;
+    }
+    const restCount = arg.length - (param.length - 1);
+    if (restCount < 0 || at !== param.lastIndexOf('...')) {
+        return undefined;
+    }
+    const pairs = param.flatMap((dim, i): [string, string][] =>
+        i === at ? [] : [[dim, arg[i < at ? i : i - 1 + restCount]]]
+    );
+    // The argument's own `...` can only be part of this one, not a single dim.
+    return pairs.some(([, size]) => size === '...') ? undefined : { pairs, rest: arg.slice(at, at + restCount) };
 }
 
 function withCallSizes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type {
@@ -3221,6 +3241,7 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
         }
         sizes.set(name, size);
     };
+    let restText: string | undefined;
     let positional = 0;
     for (const arg of node.d.args) {
         if (arg.d.argCategory !== ArgCategory.Simple) {
@@ -3243,12 +3264,17 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
                 isClassInstance(argType) && ClassType.isShapedArray(argType) && argType.priv.tensorShape !== undefined
                     ? parseShape(argType.priv.tensorShape)
                     : undefined;
-            if (paramShape && argShape && paramShape.dims.length === argShape.dims.length) {
-                paramShape.dims.forEach((dim, position) => {
-                    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(dim) && dim !== unknownDim) {
-                        bind(dim, argShape.dims[position]);
-                    }
-                });
+            const aligned = paramShape && argShape ? alignDims(paramShape.dims, argShape.dims) : undefined;
+            aligned?.pairs.forEach(([dim, size]) => {
+                if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(dim) && dim !== unknownDim) {
+                    bind(dim, size);
+                }
+            });
+            // `...` takes the dims the others leave: resid: [..., D] called with [B, T, D] is
+            // ... = [B, T].
+            if (aligned?.rest) {
+                bind('...', aligned.rest.join(restSeparator));
+                restText = formatShape({ dims: aligned.rest, sep: argShape!.sep });
             }
             continue;
         }
@@ -3261,18 +3287,20 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
     conflicting.forEach((name) => sizes.delete(name));
     // Shown: the bindings of names the result's shapes use (an int parameter the result doesn't
     // mention, batch_size=n, says nothing about it).
-    const used = new Set(shapeTextsOf(resultType).flatMap((text) => text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []));
+    const used = new Set(
+        shapeTextsOf(resultType).flatMap((text) => text.match(/[A-Za-z_][A-Za-z0-9_]*|\.\.\./g) ?? [])
+    );
     const shown = [...sizes.entries()].filter(([name, size]) => used.has(name) && !hasUnknownDim(size));
     if (shown.length > 0) {
-        // A number is the name's value (B=2, the name stays in the shape); a name replaced the
-        // callee's, so it leads, as the shape shows it: `batch is n`.
+        // Like keyword arguments, the callee's name first: B=2, n=batch, ...=[B, T].
         callBindings.set(
             node,
-            shown.map(([name, size]) => (isNamedSize(size) ? `${size} is ${name}` : `${name}=${size}`))
+            shown.map(([name, size]) => (name === '...' ? `...=[${restText}]` : `${name}=${size}`))
         );
     }
     for (const [name, size] of [...sizes.entries()]) {
-        if (!isNamedSize(size)) {
+        // `...` is no name to keep: what it took always says more, also numbers.
+        if (name !== '...' && !isNamedSize(size)) {
             sizes.delete(name);
         }
     }
@@ -3344,7 +3372,10 @@ function withDimSizes(type: Type, sizes: Map<string, string>, depth = 0): Type {
             if (!shape) {
                 return subtype;
             }
-            const dims = shape.dims.map((dim) => substituteSizes(dim, sizes));
+            const dims = shape.dims.flatMap((dim) => {
+                const rest = dim === '...' ? sizes.get(dim) : undefined;
+                return rest === undefined ? [substituteSizes(dim, sizes)] : rest.split(restSeparator).filter((d) => d);
+            });
             const text = formatShape({ dims, sep: shape.sep });
             return text === undefined ? subtype : ClassType.cloneForTensorShape(subtype, text);
         }

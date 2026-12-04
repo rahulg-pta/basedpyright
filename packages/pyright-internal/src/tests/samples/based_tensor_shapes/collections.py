@@ -259,3 +259,31 @@ def bound_sizes(rows: Tensor, b: int, a: Tensor, c: Tensor):
     reveal_type(out.logits, expected_text="Tensor[≤b, T, V]")
     reveal_type(out.acts[0], expected_text="Tensor[≤b, T, E]")
     reveal_type(both(a, c), expected_text="Tensor[B, Q]")  # B is P and R: kept
+
+
+# `...` takes the dims the argument has there, numbers too. Two arguments that differ keep it.
+def lens(resid: Tensor) -> Tensor:
+    # resid: [..., D]
+    # out: [..., V]
+    ...
+
+
+def two(x: Tensor, y: Tensor) -> Tensor:
+    # x: [..., D]
+    # y: [..., D]
+    # out: [..., V]
+    ...
+
+
+def rest_dims(a: Tensor, b: Tensor, c: Tensor, d: Tensor, e: Tensor):
+    # a: [B, T, D]
+    # b: [2, B, T, D]
+    # c: [D]
+    # d: [..., T, D]
+    # e: [B, T, E]
+    reveal_type(lens(a), expected_text="Tensor[B, T, V]")
+    reveal_type(lens(b), expected_text="Tensor[2, B, T, V]")
+    reveal_type(lens(c), expected_text="Tensor[V]")
+    reveal_type(lens(d), expected_text="Tensor[..., T, V]")
+    reveal_type(two(a, e), expected_text="Tensor[B, T, V]")
+    reveal_type(two(a, c), expected_text="Tensor[..., V]")
