@@ -467,7 +467,7 @@ test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', ()
     validateResults(analysisResults, 0);
 });
 
-test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm', () => {
+test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm, several tensor indices, diagonal', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     configOptions.defaultPythonVersion = pythonVersion3_14;

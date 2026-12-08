@@ -103,6 +103,30 @@ def unknown(cache: Cache, starts: list[int]):
     reveal_type(written, expected_text="Tensor[C, B, T, E]")
 
 
+# Several tensor indices index together, paired up: their shapes broadcast and take the place of
+# the dims they index. Ints beside them join in. With a slice, ... or None between them, their
+# dims go first (as torch does). diagonal drops two dims and puts the diagonal's length last.
+def several_indices(p: Tensor, x: Tensor, q: Tensor, m: Tensor, N: int):
+    """
+    p: [L, B, H, T, T]
+    x: [A, B, C]
+    q: long[N]
+    m: bool[B, H]
+    """
+    reveal_type(p[..., q, q - N + 1], expected_text="Tensor[L, B, H, N]")
+    reveal_type(p[..., q, q - N + 1].mean((1, 3)), expected_text="Tensor[L, H]")
+    reveal_type(p[..., q[:, None], q], expected_text="Tensor[L, B, H, N, N]")
+    reveal_type(x[:, 0, q], expected_text="Tensor[A, N]")
+    reveal_type(x[0, :, q], expected_text="Tensor[N, B]")
+    reveal_type(x[q, :, q], expected_text="Tensor[N, B]")
+    reveal_type(p[0, m], expected_text="Tensor[_, T, T]")
+    reveal_type(p.diagonal(-1, -2, -1), expected_text="Tensor[L, B, H, T-1]")
+    reveal_type(p.diagonal(0, -2, -1)[..., 1:], expected_text="Tensor[L, B, H, T-1]")
+    reveal_type(torch.diagonal(p, 0, 3, 4), expected_text="Tensor[L, B, H, T]")
+    reveal_type(x.diagonal(), expected_text="Tensor[C, _]")
+    reveal_type(torch.zeros(3, 5).diagonal(1), expected_text="Tensor[3]")
+
+
 # Comments written the way Python writes the value: `[[S]]` a list, `L * [[S]]` (or
 # `[[S]] * L`) with a count, `{str: [S]}` a dict, `([S1], [S2])` a tuple, `([S], ...)` one of
 # any length. A plain `[S]` never reaches into a container.
