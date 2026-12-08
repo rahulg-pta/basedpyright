@@ -1262,6 +1262,31 @@ class ShapeInference {
                 };
             }
 
+            case 'diagonal': {
+                // The two dims go, the diagonal's length comes last: [L, B, H, T, T].diagonal(-1, -2, -1)
+                // is [L, B, H, T-1]. Two differently named dims give `_` (the smaller one isn't known).
+                const offsetArg = getArg(args, 0, 'offset');
+                const offset = offsetArg ? this.intOf(offsetArg) : 0;
+                const dim1Arg = getArg(args, 1, 'dim1');
+                const dim2Arg = getArg(args, 2, 'dim2');
+                const a = normalizeAxis(dim1Arg ? this.intOf(dim1Arg) ?? NaN : 0, rank);
+                const b = normalizeAxis(dim2Arg ? this.intOf(dim2Arg) ?? NaN : 1, rank);
+                if (offset === undefined || a === undefined || b === undefined || a === b) {
+                    return undefined;
+                }
+                const [d1, d2] = [shape.dims[a], shape.dims[b]];
+                let length: string;
+                if (sameDim(d1, d2)) {
+                    length = subtractDim(d1, String(Math.abs(offset)));
+                } else if (/^\d+$/.test(d1) && /^\d+$/.test(d2)) {
+                    const [n1, n2] = [Number(d1), Number(d2)];
+                    length = String(Math.max(0, offset >= 0 ? Math.min(n1, n2 - offset) : Math.min(n1 + offset, n2)));
+                } else {
+                    length = unknownDim;
+                }
+                return { dims: [...shape.dims.filter((_, index) => index !== a && index !== b), length], sep: shape.sep };
+            }
+
             case 'transpose':
             case 'swapaxes':
             case 'swapdims': {
@@ -1549,6 +1574,10 @@ class ShapeInference {
             return undefined;
         }
 
+        if (items.some((item) => this.isTensor(item))) {
+            return this.advancedIndex(shape, items, consuming);
+        }
+
         const dims: string[] = [];
         let position = 0;
         for (const item of items) {
@@ -1565,26 +1594,6 @@ class ShapeInference {
                 }
                 dims.push(dim);
                 position++;
-            } else if (this.isTensor(item)) {
-                // One tensor index: a mask keeps `_` of the positions it covers (x[mask] with mask
-                // [B, T] on [B, T, E] is [_, E]); indices put their shape there (x[idx]).
-                if (items.filter((other) => this.isTensor(other)).length > 1) {
-                    return undefined;
-                }
-                const indexShape = this.shapeOf(item);
-                if (!indexShape) {
-                    return undefined;
-                }
-                if (this.isBoolArray(item)) {
-                    if (position + indexShape.dims.length > shape.dims.length) {
-                        return undefined;
-                    }
-                    dims.push(unknownDim);
-                    position += indexShape.dims.length;
-                } else {
-                    dims.push(...indexShape.dims);
-                    position++;
-                }
             } else {
                 const type = this.context.getType(item);
                 if (!isClassInstance(type) || !ClassType.isBuiltIn(type, 'int')) {
@@ -1595,6 +1604,70 @@ class ShapeInference {
         }
         dims.push(...shape.dims.slice(position));
         return { dims, sep: shape.sep };
+    }
+
+    // x[..., q, r] with tensor indices: the tensors (and ints beside them) index together.
+    // Their shapes broadcast, and the result takes the dims they index: x[..., q, q] with q [N]
+    // on [L, B, T, T] is [L, B, N]. A mask counts as `_` over the dims it covers. As in torch,
+    // when a slice, ... or None sits between them, their dims go first instead
+    // (x[0, :, q] of [A, B, C] with q [N] is [N, B]).
+    advancedIndex(shape: Shape, items: ExpressionNode[], consuming: number): Shape | undefined {
+        const isInt = (item: ExpressionNode) => {
+            const type = this.context.getType(item);
+            return isClassInstance(type) && ClassType.isBuiltIn(type, 'int');
+        };
+        const indexShapes: Shape[] = [];
+        const advanced: number[] = [];
+        for (const [i, item] of items.entries()) {
+            if (this.isTensor(item)) {
+                const indexShape = this.shapeOf(item);
+                if (!indexShape) {
+                    return undefined;
+                }
+                indexShapes.push(this.isBoolArray(item) ? { dims: [unknownDim], sep: indexShape.sep } : indexShape);
+                advanced.push(i);
+            } else if (item.nodeType !== ParseNodeType.Ellipsis && !this.isNone(item) && item.nodeType !== ParseNodeType.Slice) {
+                if (!isInt(item)) {
+                    return undefined;
+                }
+                indexShapes.push({ dims: [], sep: undefined });
+                advanced.push(i);
+            }
+        }
+        const joined = broadcastShapes(indexShapes);
+        if (!joined) {
+            return undefined;
+        }
+        const together = advanced[advanced.length - 1] - advanced[0] === advanced.length - 1;
+
+        const dims: string[] = [];
+        let position = 0;
+        for (const [i, item] of items.entries()) {
+            if (item.nodeType === ParseNodeType.Ellipsis) {
+                const count = shape.dims.length - consuming;
+                dims.push(...shape.dims.slice(position, position + count));
+                position += count;
+            } else if (this.isNone(item)) {
+                dims.push('1');
+            } else if (item.nodeType === ParseNodeType.Slice) {
+                const dim = this.sliceDim(shape.dims[position], item);
+                if (dim === undefined) {
+                    return undefined;
+                }
+                dims.push(dim);
+                position++;
+            } else {
+                if (together && i === advanced[0]) {
+                    dims.push(...joined.dims);
+                }
+                position += this.isBoolArray(item) ? this.shapeOf(item)?.dims.length ?? 1 : 1;
+            }
+        }
+        if (position > shape.dims.length) {
+            return undefined;
+        }
+        dims.push(...shape.dims.slice(position));
+        return { dims: together ? dims : [...joined.dims, ...dims], sep: shape.sep ?? joined.sep };
     }
 
     sliceDim(dim: string, slice: SliceNode): string | undefined {
@@ -1907,6 +1980,7 @@ const methodLikeFunctions = new Set([
     'nonzero',
     'argwhere',
     'unique',
+    'diagonal',
     ...keepShapeMethods,
     ...broadcastMethods,
     ...reduceMethods,
