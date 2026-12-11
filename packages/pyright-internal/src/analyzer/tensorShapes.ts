@@ -576,11 +576,24 @@ function addDims(dims: string[]): string {
         return unknownDim;
     }
     const total: DimSum = { atoms: new Map(), constant: 0 };
+    const add = (sum: DimSum, times = 1) => {
+        sum.atoms.forEach((count, atom) => total.atoms.set(atom, (total.atoms.get(atom) ?? 0) + times * count));
+        total.constant += times * sum.constant;
+    };
     for (const dim of dims) {
-        const sum = parseDimSum(dim);
-        sum.atoms.forEach((count, atom) => total.atoms.set(atom, (total.atoms.get(atom) ?? 0) + count));
-        total.constant += sum.constant;
+        add(parseDimSum(dim));
     }
+    // Parts that divide evenly add up: Dh/2 and Dh/2 is Dh (`//` stays: it may round down).
+    total.atoms.forEach((count, atom) => {
+        if (Math.abs(count) < 2 || !atom.includes('/') || atom.includes('//')) {
+            return;
+        }
+        const whole = multiplyDims([String(Math.abs(count)), atom]);
+        if (!whole.includes('/')) {
+            total.atoms.delete(atom);
+            add(parseDimSum(whole), Math.sign(count));
+        }
+    });
     return formatDimSum(total);
 }
 
@@ -618,11 +631,17 @@ function canonicalDim(dim: string): string {
     return formatDimSum({ atoms: new Map(atoms), constant: sum.constant });
 }
 
+// `Dh//2` (code that rounds down) and `Dh/2` (a size that divides evenly) are the same size: a
+// dim halved in code is even in practice. Only for comparing: `//` never cancels (Dh//2*2 isn't Dh).
+function exactDivision(dim: string): string {
+    return dim.replace(/\/\//g, '/');
+}
+
 function sameDim(dim1: string, dim2: string): boolean {
     if (hasUnknownDim(dim1) || hasUnknownDim(dim2)) {
         return false;
     }
-    return dim1 === dim2 || canonicalDim(dim1) === canonicalDim(dim2);
+    return dim1 === dim2 || canonicalDim(exactDivision(dim1)) === canonicalDim(exactDivision(dim2));
 }
 
 function productDim(dims: string[]): string {
@@ -682,6 +701,44 @@ function remainingDim(source: string[], given: string[]): string | undefined {
     return productDim(left);
 }
 
+// The size a -1 stands for (as remainingDim), or one dim split by numbers: [N, D].view(N, -1, 2)
+// is [N, D/2, 2], D taken as dividing evenly. Several dims left ([B, T, E].view(-1, 2)) give undefined.
+function inferredSize(source: string[], given: string[]): string | undefined {
+    const exact = remainingDim(source, given);
+    if (exact !== undefined) {
+        return exact;
+    }
+    const left = source.flatMap(dimFactors);
+    const divisors: string[] = [];
+    for (const factor of given.flatMap(dimFactors)) {
+        const index = left.findIndex((other) => sameDim(other, factor));
+        if (index >= 0) {
+            left.splice(index, 1);
+        } else if (/^\d+$/.test(factor)) {
+            divisors.push(factor);
+        } else {
+            return undefined;
+        }
+    }
+    if (left.length !== 1 || divisors.length === 0) {
+        return undefined;
+    }
+    return splitDim(left[0], divisors.join('*'));
+}
+
+// A dim cut into `count` equal parts: Dh in 2 is Dh/2, 8 in 2 is 4. Undefined when the parts
+// can't be equal (8 in 3) or the size isn't exact (`_`, ≤T).
+function splitDim(dim: string, count: string): string | undefined {
+    if (hasUnknownDim(dim) || hasUnknownDim(count) || dim.startsWith('≤')) {
+        return undefined;
+    }
+    if (/^\d+$/.test(dim) && /^\d+(\*\d+)*$/.test(count)) {
+        const divisor = count.split('*').reduce((total, factor) => total * Number(factor), 1);
+        return divisor > 0 && Number(dim) % divisor === 0 ? String(Number(dim) / divisor) : undefined;
+    }
+    return divideDim(dim, [count]);
+}
+
 // Two shapes lined up from the right: a 1 or a missing dim takes the other's size.
 function broadcastShapes(shapes: Shape[]): Shape | undefined {
     const rank = Math.max(...shapes.map((shape) => shape.dims.length));
@@ -696,7 +753,12 @@ function broadcastShapes(shapes: Shape[]): Shape | undefined {
             const other = shape.dims[index];
             if (dim === undefined || dim === '1') {
                 dim = other;
-            } else if (other !== '1' && !sameDim(dim, other)) {
+            } else if (other !== '1' && sameDim(dim, other)) {
+                // Dh//2 against Dh/2: the size that divides evenly, so it can cancel later.
+                if (dim.includes('//') && !other.includes('//')) {
+                    dim = other;
+                }
+            } else if (other !== '1') {
                 // `_` against a size: `_` must be 1 or that size, so the result is that size.
                 if (hasUnknownDim(dim) || hasUnknownDim(other)) {
                     dim = hasUnknownDim(dim) ? other : dim;
@@ -1225,7 +1287,7 @@ class ShapeInference {
             case 'reshape': {
                 const sizes = this.sizeArgs(args);
                 if (sizes.length === 1 && this.intOf(sizes[0]) === -1) {
-                    return { dims: [productDim(shape.dims)], sep: shape.sep };
+                    return { dims: [multiplyDims(shape.dims)], sep: shape.sep };
                 }
                 const texts = sizes.map((size) => (this.intOf(size) === -1 ? undefined : this.sizeText(size)));
                 const inferred = texts.filter((text) => text === undefined).length;
@@ -1236,11 +1298,30 @@ class ShapeInference {
                     // One -1: what the other sizes leave of the source's dims
                     // ([B, T, V].reshape(B * T, -1) is [B*T, V]).
                     // A -1 that can't be worked out is `_` (x.view(-1, 2) of [B, T, E] is [_, 2]).
-                    const rest =
-                        remainingDim(shape.dims, texts.filter((text): text is string => !!text)) ?? unknownDim;
+                    const rest = inferredSize(shape.dims, texts.filter((text): text is string => !!text)) ?? unknownDim;
                     return { dims: texts.map((text) => text ?? rest), sep: shape.sep };
                 }
                 return { dims: texts as string[], sep: shape.sep };
+            }
+
+            case 'unflatten': {
+                // [B, T, Dh].unflatten(-1, (-1, 2)) is [B, T, Dh/2, 2]: one dim split into the sizes given.
+                const axis = normalizeAxis(this.intOf(getArg(args, 0, 'dim')) ?? NaN, rank);
+                const sizes = getArg(args, 1, 'sizes');
+                if (axis === undefined || !sizes || !isSizeDisplay(sizes) || sizes.d.items.length === 0) {
+                    return undefined;
+                }
+                const texts = sizes.d.items.map((size) => (this.intOf(size) === -1 ? undefined : this.sizeText(size)));
+                const inferred = texts.filter((text) => text === undefined).length;
+                if (inferred > 1 || texts.some((text, i) => text === undefined && this.intOf(sizes.d.items[i]) !== -1)) {
+                    return undefined;
+                }
+                const given = texts.filter((text): text is string => !!text);
+                const rest = inferred === 1 ? inferredSize([shape.dims[axis]], given) ?? unknownDim : undefined;
+                return {
+                    dims: [...shape.dims.slice(0, axis), ...texts.map((text) => text ?? rest!), ...shape.dims.slice(axis + 1)],
+                    sep: shape.sep,
+                };
             }
 
             case 'flatten': {
@@ -1255,7 +1336,7 @@ class ShapeInference {
                 return {
                     dims: [
                         ...shape.dims.slice(0, start),
-                        productDim(shape.dims.slice(start, end + 1)),
+                        multiplyDims(shape.dims.slice(start, end + 1)),
                         ...shape.dims.slice(end + 1),
                     ],
                     sep: shape.sep,
@@ -1327,6 +1408,17 @@ class ShapeInference {
             case 'gather': {
                 const index = getArg(args, 1, 'index');
                 return index ? this.shapeOf(index) : undefined;
+            }
+
+            case 'outer':
+            case 'ger': {
+                // [N] outer [M] is [N, M].
+                const other = getArg(args, 0, 'vec2');
+                const otherShape = other ? this.shapeOf(other) : undefined;
+                if (rank !== 1 || otherShape?.dims.length !== 1) {
+                    return undefined;
+                }
+                return { dims: [shape.dims[0], otherShape.dims[0]], sep: shape.sep ?? otherShape.sep };
             }
 
             case 'matmul': {
@@ -1672,8 +1764,21 @@ class ShapeInference {
 
     sliceDim(dim: string, slice: SliceNode): string | undefined {
         const { startValue, endValue, stepValue } = slice.d;
-        if (stepValue && this.intOf(stepValue) !== 1) {
+        const step = stepValue ? this.intOf(stepValue) : 1;
+        if (step === undefined || step < 1) {
             return undefined;
+        }
+        if (step > 1) {
+            // Every 2nd entry from the start (x[..., 0::2], x[..., 1::2]): Dh/2, the dim taken as
+            // dividing evenly (RoPE's pairs). A number is counted: [8][1::2] is [4].
+            const start = startValue ? this.intOf(startValue) : 0;
+            if (endValue || start === undefined || start < 0 || start >= step || dim.startsWith('≤')) {
+                return undefined;
+            }
+            if (/^\d+$/.test(dim)) {
+                return String(Math.max(0, Math.ceil((Number(dim) - start) / step)));
+            }
+            return splitDim(dim, String(step));
         }
         if (!startValue && !endValue) {
             return dim;
@@ -1996,6 +2101,9 @@ const methodLikeFunctions = new Set([
     'gather',
     'matmul',
     't',
+    'unflatten',
+    'outer',
+    'ger',
 ]);
 
 // Functions whose result has the first argument's shape: torch.zeros_like(x).
@@ -2079,6 +2187,10 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         const withFields = withTensorFields(node, resultType, context);
         if (withFields) {
             return withFields;
+        }
+        const chunks = withChunkShapes(node, resultType, context);
+        if (chunks) {
+            return chunks;
         }
     }
     if (!isClassInstance(resultType) || !ClassType.isShapedArray(resultType)) {
@@ -2213,6 +2325,54 @@ function pairShape(
         return undefined;
     }
     return { dims: [...shape.dims.slice(0, -1), ...(keepdim && shape.dims.length > 0 ? ['1'] : [])], sep: shape.sep };
+}
+
+// x.chunk(2, dim=-1), torch.chunk(x, 2, -1): a tuple of parts, each with the dim cut in 2 ([.., Dh]
+// gives [.., Dh/2] parts) and the tensor's dtype.
+function withChunkShapes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    if (!isClassInstance(resultType) || !isTupleClass(resultType) || !resultType.priv.tupleTypeArgs) {
+        return undefined;
+    }
+    const inference = new ShapeInference(context);
+    const callee = node.d.leftExpr;
+    let tensor: ExpressionNode | undefined;
+    let args: Args | undefined;
+    if (
+        callee.nodeType === ParseNodeType.MemberAccess &&
+        callee.d.member.d.value === 'chunk' &&
+        inference.isTensor(callee.d.leftExpr)
+    ) {
+        tensor = callee.d.leftExpr;
+        args = getArgs(node.d.args);
+    } else if (getTorchFunctionName(node, inference) === 'chunk') {
+        args = getArgs(node.d.args);
+        tensor = args && getArg(args, 0, 'input');
+        if (args && tensor === args.positional[0]) {
+            args.positional = args.positional.slice(1);
+        }
+    }
+    if (!tensor || !args) {
+        return undefined;
+    }
+    const shape = inference.shapeOf(tensor);
+    const chunks = getArg(args, 0, 'chunks');
+    const dimArg = getArg(args, 1, 'dim');
+    const axis = shape && normalizeAxis(dimArg ? inference.intOf(dimArg) ?? NaN : 0, shape.dims.length);
+    const count = chunks && inference.sizeText(chunks);
+    const part = shape && axis !== undefined && count ? splitDim(shape.dims[axis], count) : undefined;
+    const text = part !== undefined ? formatShape({ dims: shape!.dims.map((dim, i) => (i === axis ? part : dim)), sep: shape!.sep }) : undefined;
+    if (text === undefined) {
+        return undefined;
+    }
+    const dtype = inference.dtypeOf(tensor);
+    return specializeTupleClass(
+        resultType,
+        resultType.priv.tupleTypeArgs.map((arg) =>
+            isClassInstance(arg.type) && ClassType.isTorchTensor(arg.type)
+                ? { ...arg, type: ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(arg.type, text), dtype) }
+                : arg
+        )
+    );
 }
 
 // What iterating a shaped tensor gives: a tensor of its rows' shape and its dtype.

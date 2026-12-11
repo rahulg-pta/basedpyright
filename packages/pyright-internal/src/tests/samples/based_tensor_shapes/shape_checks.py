@@ -42,3 +42,13 @@ def out_wrong(h: torch.Tensor):
 def ret(h: torch.Tensor):
     # h: [B, T, D]
     return h.exp()  # [B, T]
+
+
+def rope_halves(x: torch.Tensor, f: torch.Tensor):
+    # x: [B, T, Dh]
+    # f: [Dh//2]
+    g = f.exp()  # [Dh/2]
+    pairs = torch.stack([x[..., 0::2] * f, x[..., 1::2] * f], -1)  # [B, T, Dh/2, 2]
+    back = pairs.flatten(-2)  # [B, T, Dh]
+    floor = torch.stack([f, f], -1).flatten(-2)  # [Dh]
+    return g, back, floor

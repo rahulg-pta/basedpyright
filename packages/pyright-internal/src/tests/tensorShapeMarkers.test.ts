@@ -99,6 +99,10 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '32 confirmed [B, T, D] B:c T:c D:c', // an `out:` line
         '38 mismatch [B, D] B:m D:m',
         '44 mismatch [B, T] B:m T:m', // a return's comment
+        '50 confirmed [Dh/2] Dh/2:c', // Dh//2 from code is Dh/2
+        '51 confirmed [B, T, Dh/2, 2] B:c T:c Dh/2:c 2:c',
+        '52 confirmed [B, T, Dh] B:c T:c Dh:c', // Dh/2 and 2 is Dh
+        '53 mismatch [Dh] Dh:m', // Dh//2 and 2 isn't: // may round down
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays

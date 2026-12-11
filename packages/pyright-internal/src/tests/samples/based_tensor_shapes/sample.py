@@ -63,10 +63,12 @@ reveal_type(z, expected_text="Tensor[B, T, E]")
 w = q.sum(-1)  # [rows cols]
 reveal_type(w, expected_text="Tensor[rows, cols]")
 
+# chunk cuts a dim into equal parts: each is E/2.
+reveal_type(q.chunk(2, -1), expected_text="tuple[Tensor[B, T, E/2], ...]")
+
 # What isn't worked out gives a plain Tensor.
 reveal_type(q[q > 0], expected_text="Tensor[_]")  # a mask keeps `_` positions
 reveal_type(final - p_top, expected_text="Tensor")
-reveal_type(q.chunk(2, -1), expected_text="tuple[Tensor, ...]")
 
 # A generic function returns its argument's type, but not its shape.
 TT = TypeVar("TT")

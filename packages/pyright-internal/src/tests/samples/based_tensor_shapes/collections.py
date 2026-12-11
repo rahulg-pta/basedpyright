@@ -127,6 +127,41 @@ def several_indices(p: Tensor, x: Tensor, q: Tensor, m: Tensor, N: int):
     reveal_type(torch.zeros(3, 5).diagonal(1), expected_text="Tensor[3]")
 
 
+# `/` in a size divides evenly: every 2nd entry (x[..., 0::2]) or a chunk is Dh/2, and flatten,
+# cat or view put the halves back (Dh/2 and 2 is Dh). `Dh//2` from code is the same size as Dh/2,
+# but `//` never cancels: Dh//2 and 2 flatten to Dh//2*2. outer gives [N, M].
+def exact_division(x: Tensor, cos: Tensor, y: Tensor, a: Tensor, b: Tensor, N: int):
+    """
+    x: [B, H, T, Dh]
+    cos: [T, Dh//2]
+    y: [N, D]
+    a: [N]
+    b: [M]
+    """
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    reveal_type(x1, expected_text="Tensor[B, H, T, Dh/2]")
+    reveal_type(x2, expected_text="Tensor[B, H, T, Dh/2]")
+    reveal_type(x[..., ::4], expected_text="Tensor[B, H, T, Dh/4]")
+    reveal_type(y[:, 1:5:2], expected_text="Tensor")
+    reveal_type(torch.zeros(3, 8)[:, 1::2], expected_text="Tensor[3, 4]")
+    reveal_type(cos * x1, expected_text="Tensor[B, H, T, Dh/2]")
+    out = torch.stack([x1 * cos - x2 * cos, x1 * cos + x2 * cos], dim=-1)
+    reveal_type(out, expected_text="Tensor[B, H, T, Dh/2, 2]")
+    reveal_type(out.flatten(-2), expected_text="Tensor[B, H, T, Dh]")
+    reveal_type(torch.stack([cos, cos], dim=-1).flatten(-2), expected_text="Tensor[T, Dh//2*2]")
+    h1, h2 = x.chunk(2, dim=-1)
+    reveal_type(h1, expected_text="Tensor[B, H, T, Dh/2]")
+    reveal_type(torch.chunk(y, 4, 1)[0], expected_text="Tensor[N, D/4]")
+    reveal_type(torch.cat([h1, h2], dim=-1), expected_text="Tensor[B, H, T, Dh]")
+    reveal_type(torch.cat([-h2, h1], dim=-1), expected_text="Tensor[B, H, T, Dh]")
+    reveal_type(x.unflatten(-1, (-1, 2)), expected_text="Tensor[B, H, T, Dh/2, 2]")
+    reveal_type(x.unflatten(-1, (-1, 2)).flatten(-2), expected_text="Tensor[B, H, T, Dh]")
+    reveal_type(y.view(N, -1, 2), expected_text="Tensor[N, D/2, 2]")
+    reveal_type(y.reshape(N, -1, 2).flatten(1), expected_text="Tensor[N, D]")
+    reveal_type(torch.outer(a, b), expected_text="Tensor[N, M]")
+    reveal_type(a.outer(b), expected_text="Tensor[N, M]")
+
+
 # Comments written the way Python writes the value: `[[S]]` a list, `L * [[S]]` (or
 # `[[S]] * L`) with a count, `{str: [S]}` a dict, `([S1], [S2])` a tuple, `([S], ...)` one of
 # any length. A plain `[S]` never reaches into a container.
