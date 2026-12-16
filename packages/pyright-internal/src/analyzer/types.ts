@@ -24,6 +24,7 @@ import {
     SpecialBuiltInClassDeclaration,
     VariableDeclaration,
 } from './declaration';
+import { isSameShapeText } from './shapeText';
 import { Symbol, SymbolTable } from './symbol';
 
 export const enum TypeCategory {
@@ -1298,7 +1299,10 @@ export namespace ClassType {
         recursionCount = 0
     ): boolean {
         // A tensor's shape counts as well.
-        if (type1.priv.tensorShape !== type2.priv.tensorShape || type1.priv.tensorDtype !== type2.priv.tensorDtype) {
+        if (
+            !isSameShapeText(type1.priv.tensorShape, type2.priv.tensorShape) ||
+            type1.priv.tensorDtype !== type2.priv.tensorDtype
+        ) {
             return false;
         }
         const fields1 = type1.priv.tensorFields;
@@ -4538,7 +4542,9 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                     typeToAdd.priv.tensorDtype !== undefined) &&
                 isTypeSame(type, typeToAdd, { ignoreKnownEntries: true, honorTypeForm: true })
             ) {
-                const shape = type.priv.tensorShape === typeToAdd.priv.tensorShape ? type.priv.tensorShape : undefined;
+                const shape = isSameShapeText(type.priv.tensorShape, typeToAdd.priv.tensorShape)
+                    ? type.priv.tensorShape
+                    : undefined;
                 const dtype = type.priv.tensorDtype === typeToAdd.priv.tensorDtype ? type.priv.tensorDtype : undefined;
                 unionType.priv.subtypes[i] = ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(type, shape), dtype);
                 return;

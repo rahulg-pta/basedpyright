@@ -58,6 +58,24 @@ export function parseShape(text: string): Shape | undefined {
     return { dims, sep: dims.length > 1 ? ' ' : undefined };
 }
 
+// Whether two shape texts have the same dims: a written "B T+1" is a worked-out "B, T + 1".
+export function isSameShapeText(text1: string | undefined, text2: string | undefined): boolean {
+    if (text1 === text2) {
+        return true;
+    }
+    if (text1 === undefined || text2 === undefined) {
+        return false;
+    }
+    const dims1 = parseShape(text1)?.dims;
+    const dims2 = parseShape(text2)?.dims;
+    return (
+        !!dims1 &&
+        !!dims2 &&
+        dims1.length === dims2.length &&
+        dims1.every((dim, index) => dim.replace(/\s+/g, '') === dims2[index].replace(/\s+/g, ''))
+    );
+}
+
 // The project's shape style: `shapeSeparator = "comma"` or `"space"`. With neither, no shapes.
 export type ShapeSeparator = 'comma' | 'space';
 

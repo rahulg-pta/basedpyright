@@ -195,6 +195,21 @@ def same_shape(x: Tensor, n: int):
     reveal_type(torch.isclose(x, x[0]), expected_text="Tensor bool[N, D]")
 
 
+# Branches that agree on the dims keep the shape, also when one is written with spaces.
+def branches(n: int, length: int, flag: bool):
+    if flag:
+        pick = torch.randint(26, (n, length))
+    else:
+        pick = torch.randn(n, 26).argsort(1)[:, :length]  # long[n length]
+    reveal_type(pick, expected_text="Tensor long[n, length]")
+    reveal_type([torch.zeros(n, length + 1), torch.zeros(n, length+1)], expected_text="list[Tensor[n, length+1]]")
+    if flag:
+        other = torch.zeros(n, length)
+    else:
+        other = torch.zeros(n, 3)  # [n 3]
+    reveal_type(other, expected_text="Tensor")
+
+
 # Comments written the way Python writes the value: `[[S]]` a list, `L * [[S]]` (or
 # `[[S]] * L`) with a count, `{str: [S]}` a dict, `([S1], [S2])` a tuple, `([S], ...)` one of
 # any length. A plain `[S]` never reaches into a container.

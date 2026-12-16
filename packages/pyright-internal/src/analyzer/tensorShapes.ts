@@ -36,7 +36,7 @@ import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
 import { ClassType, FunctionType, OverloadedType, Type, isAnyOrUnknown, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
 import { doForEachSubtype, getSpecializedTupleType, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
-import { Shape, ShapeSeparator, parseShape, restyleShape, splitTopLevel } from './shapeText';
+import { Shape, ShapeSeparator, isSameShapeText, parseShape, restyleShape, splitTopLevel } from './shapeText';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
 // (`# []` is a 0-d tensor: an editor types the closing bracket for you, so an empty pair
@@ -2555,7 +2555,7 @@ function joinListShapes(node: ExpressionNode, resultType: Type, context: ShapeIn
         const differs = shapedArrays(itemTypes).some((item) =>
             elementArrays.some(
                 (array) =>
-                    item.priv.tensorShape !== array.priv.tensorShape || item.priv.tensorDtype !== array.priv.tensorDtype
+                    !isSameShapeText(item.priv.tensorShape, array.priv.tensorShape) || item.priv.tensorDtype !== array.priv.tensorDtype
             )
         );
         if (!differs) {
