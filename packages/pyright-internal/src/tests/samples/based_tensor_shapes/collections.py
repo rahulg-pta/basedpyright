@@ -183,6 +183,18 @@ def unbound(x: Tensor, a: Tensor, mask: Tensor, i: int):
     reveal_type(torch.stack(x.unbind(2)), expected_text="Tensor[_, B, T, D]")
 
 
+# argsort and element-wise checks keep the shape, with their own dtype.
+def same_shape(x: Tensor, n: int):
+    # x: [N, D]
+    reveal_type(x.argsort(1), expected_text="Tensor long[N, D]")
+    reveal_type(x.argsort(1)[:, :n], expected_text="Tensor long[N, ≤n]")
+    reveal_type(torch.argsort(x, dim=0, descending=True), expected_text="Tensor long[N, D]")
+    reveal_type(x.isnan(), expected_text="Tensor bool[N, D]")
+    reveal_type(x.logical_not(), expected_text="Tensor bool[N, D]")
+    reveal_type(torch.isfinite(x), expected_text="Tensor bool[N, D]")
+    reveal_type(torch.isclose(x, x[0]), expected_text="Tensor bool[N, D]")
+
+
 # Comments written the way Python writes the value: `[[S]]` a list, `L * [[S]]` (or
 # `[[S]] * L`) with a count, `{str: [S]}` a dict, `([S1], [S2])` a tuple, `([S], ...)` one of
 # any length. A plain `[S]` never reaches into a container.

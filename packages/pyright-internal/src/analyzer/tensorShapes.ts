@@ -1181,6 +1181,11 @@ class ShapeInference {
         const rank = shape.dims.length;
 
         if (keepShapeMethods.has(name) || keepShapeFunctions.has(name)) {
+            // numpy's argsort(axis=None) sorts the flattened array.
+            const axis = name === 'argsort' ? args.keywords.get('axis') ?? args.positional[0] : undefined;
+            if (axis && this.isNone(axis)) {
+                return undefined;
+            }
             return shape;
         }
 
@@ -1995,6 +2000,16 @@ const keepShapeMethods = new Set([
     'div_',
     'masked_fill_',
     'copy_',
+    'argsort',
+    'isnan',
+    'isinf',
+    'isfinite',
+    'isneginf',
+    'isposinf',
+    'isreal',
+    'signbit',
+    'logical_not',
+    'bitwise_not',
 ]);
 
 // Methods that combine the tensor with another, element by element: shapes broadcast.
@@ -2024,6 +2039,12 @@ const broadcastMethods = new Set([
     'logical_xor',
     'atan2',
     'hypot',
+    'isclose',
+    'less',
+    'less_equal',
+    'greater',
+    'greater_equal',
+    'not_equal',
 ]);
 
 // Methods that reduce along dim (all dims without one): sum(-1), mean((1, 2)), argmax(-1, keepdim=True).
