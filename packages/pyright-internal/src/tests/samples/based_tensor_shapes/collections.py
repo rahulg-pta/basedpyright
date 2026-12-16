@@ -162,6 +162,27 @@ def exact_division(x: Tensor, cos: Tensor, y: Tensor, a: Tensor, b: Tensor, N: i
     reveal_type(a.outer(b), expected_text="Tensor[N, M]")
 
 
+# unbind gives the slices along a dim (the first without one), each without it.
+def unbound(x: Tensor, a: Tensor, mask: Tensor, i: int):
+    """
+    x: [B, T, H, D]
+    a: [N]
+    mask: bool[B, T]
+    """
+    reveal_type(x.unbind(2), expected_text="tuple[Tensor[B, T, D], ...]")
+    reveal_type(x.unbind(), expected_text="tuple[Tensor[T, H, D], ...]")
+    reveal_type(torch.unbind(x, dim=-1), expected_text="tuple[Tensor[B, T, H], ...]")
+    reveal_type(torch.unbind(input=x, dim=1)[0], expected_text="Tensor[B, H, D]")
+    reveal_type(a.unbind(), expected_text="tuple[Tensor[], ...]")
+    reveal_type(mask.unbind(1), expected_text="tuple[Tensor bool[B], ...]")
+    reveal_type(x.unbind(i), expected_text="tuple[Tensor, ...]")
+    reveal_type(x.unbind(4), expected_text="tuple[Tensor, ...]")
+    first, second = x.unbind(2)
+    reveal_type(second, expected_text="Tensor[B, T, D]")
+    reveal_type([*x.unbind(2), first], expected_text="list[Tensor[B, T, D]]")
+    reveal_type(torch.stack(x.unbind(2)), expected_text="Tensor[_, B, T, D]")
+
+
 # Comments written the way Python writes the value: `[[S]]` a list, `L * [[S]]` (or
 # `[[S]] * L`) with a count, `{str: [S]}` a dict, `([S1], [S2])` a tuple, `([S], ...)` one of
 # any length. A plain `[S]` never reaches into a container.

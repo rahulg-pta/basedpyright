@@ -2188,9 +2188,9 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         if (withFields) {
             return withFields;
         }
-        const chunks = withChunkShapes(node, resultType, context);
-        if (chunks) {
-            return chunks;
+        const parts = withPartShapes(node, resultType, context);
+        if (parts) {
+            return parts;
         }
     }
     if (!isClassInstance(resultType) || !ClassType.isShapedArray(resultType)) {
@@ -2328,23 +2328,28 @@ function pairShape(
 }
 
 // x.chunk(2, dim=-1), torch.chunk(x, 2, -1): a tuple of parts, each with the dim cut in 2 ([.., Dh]
-// gives [.., Dh/2] parts) and the tensor's dtype.
-function withChunkShapes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+// gives [.., Dh/2] parts) and the tensor's dtype. x.unbind(2), torch.unbind(x, 2): the slices along
+// a dim, each without it ([B, T, H, D] gives [B, T, D]).
+function withPartShapes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
     if (!isClassInstance(resultType) || !isTupleClass(resultType) || !resultType.priv.tupleTypeArgs) {
         return undefined;
     }
     const inference = new ShapeInference(context);
     const callee = node.d.leftExpr;
+    let name: string | undefined;
     let tensor: ExpressionNode | undefined;
     let args: Args | undefined;
-    if (
-        callee.nodeType === ParseNodeType.MemberAccess &&
-        callee.d.member.d.value === 'chunk' &&
-        inference.isTensor(callee.d.leftExpr)
-    ) {
+    if (callee.nodeType === ParseNodeType.MemberAccess && inference.isTensor(callee.d.leftExpr)) {
+        name = callee.d.member.d.value;
         tensor = callee.d.leftExpr;
         args = getArgs(node.d.args);
-    } else if (getTorchFunctionName(node, inference) === 'chunk') {
+    } else {
+        name = getTorchFunctionName(node, inference);
+    }
+    if (name !== 'chunk' && name !== 'unbind') {
+        return undefined;
+    }
+    if (!tensor) {
         args = getArgs(node.d.args);
         tensor = args && getArg(args, 0, 'input');
         if (args && tensor === args.positional[0]) {
@@ -2355,12 +2360,24 @@ function withChunkShapes(node: CallNode, resultType: Type, context: ShapeInferen
         return undefined;
     }
     const shape = inference.shapeOf(tensor);
-    const chunks = getArg(args, 0, 'chunks');
-    const dimArg = getArg(args, 1, 'dim');
+    const dimArg = getArg(args, name === 'chunk' ? 1 : 0, 'dim');
     const axis = shape && normalizeAxis(dimArg ? inference.intOf(dimArg) ?? NaN : 0, shape.dims.length);
-    const count = chunks && inference.sizeText(chunks);
-    const part = shape && axis !== undefined && count ? splitDim(shape.dims[axis], count) : undefined;
-    const text = part !== undefined ? formatShape({ dims: shape!.dims.map((dim, i) => (i === axis ? part : dim)), sep: shape!.sep }) : undefined;
+    if (!shape || axis === undefined) {
+        return undefined;
+    }
+    let dims: string[];
+    if (name === 'unbind') {
+        dims = shape.dims.filter((_, i) => i !== axis);
+    } else {
+        const chunks = getArg(args, 0, 'chunks');
+        const count = chunks && inference.sizeText(chunks);
+        const part = count ? splitDim(shape.dims[axis], count) : undefined;
+        if (part === undefined) {
+            return undefined;
+        }
+        dims = shape.dims.map((dim, i) => (i === axis ? part : dim));
+    }
+    const text = formatShape({ dims, sep: shape.sep });
     if (text === undefined) {
         return undefined;
     }
