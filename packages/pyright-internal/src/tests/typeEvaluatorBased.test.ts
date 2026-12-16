@@ -529,6 +529,7 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '21: Shape comment "[B, T, D]" disagrees with the code: the fork works out [[B, T, D]] ([[B, T, D]] is not one tensor)',
         '38: Shape comment "[B, D]" disagrees with the code: the fork works out [B, T, D] (2 dims vs 3)',
         '44: Shape comment "[B, T]" disagrees with the code: the fork works out [B, T, D] (2 dims vs 3)',
+        '53: Shape comment "[Dh]" disagrees with the code: the fork works out [Dh//2*2] (Dh vs Dh//2*2)',
     ]);
 
     // Without a shape style, no shapes and no checks.
