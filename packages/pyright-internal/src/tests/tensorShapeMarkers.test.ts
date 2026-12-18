@@ -103,6 +103,11 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '51 confirmed [B, T, Dh/2, 2] B:c T:c Dh/2:c 2:c',
         '52 confirmed [B, T, Dh] B:c T:c Dh:c', // Dh/2 and 2 is Dh
         '53 mismatch [Dh] Dh:m', // Dh//2 and 2 isn't: // may round down
+        '58 partial long[1, T] long:c 1:c T:u',
+        '64 partial long[1, 1] long:c 1:c 1:u', // T is encode_like's own: any size
+        '65 unverified [B, T] B:u T:u', // T: a new name for 2*N+1
+        '66 mismatch [B, T] B:u T:m', // T+1 isn't T
+        '67 unverified [B, K+1] B:u K+1:u', // K+1 may be 2*N+1
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays

@@ -1666,7 +1666,7 @@ export function createTypeEvaluator(
             !isShapeMarker(argNode.d.shapeComment)
         ) {
             recordUnshapedArgType(argNode, typeResult.type);
-            const shapedType = applyShapeComment(typeResult.type, argNode.d.shapeComment);
+            const shapedType = applyShapeComment(typeResult.type, argNode.d.shapeComment, undefined, shapeOptions(argNode));
             if (shapedType !== typeResult.type) {
                 typeResult = { ...typeResult, type: shapedType };
             }

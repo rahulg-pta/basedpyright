@@ -99,8 +99,17 @@ function unwrapTarget(target: ExpressionNode): ExpressionNode {
 // One spec on one value.
 export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOptions): Type {
     switch (spec.kind) {
-        case 'tensor':
+        case 'tensor': {
+            // An Any value (`w = zs[0] @ W  # [D]` with zs untyped): the comment says it's a
+            // tensor, as an unannotated parameter's shape line does.
+            if (isAnyOrUnknown(type)) {
+                const tensorClass = options?.getTensorType?.();
+                if (tensorClass) {
+                    type = ClassType.cloneAsInstance(tensorClass);
+                }
+            }
             return applyTensorShape(type, spec.shape, spec.dtype);
+        }
         case 'signature':
             return applyTensorSignature(type, spec.text);
         case 'list':
@@ -3462,6 +3471,10 @@ function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInfere
 // binding, also the numbers that aren't put into the result.
 const callBindings = new WeakMap<CallNode, string[]>();
 
+// The names a call's result keeps from the callee that no argument bound (encode's `out: long[1, T]`
+// called with a str: T), so they can be any size: the shape checks don't hold a number against them.
+const callFreeNames = new WeakMap<CallNode, Set<string>>();
+
 export function getCallBindings(node: CallNode): string[] | undefined {
     return callBindings.get(node);
 }
@@ -3496,6 +3509,7 @@ function alignDims(param: string[], arg: string[]): { pairs: [string, string][];
 
 function withCallSizes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type {
     callBindings.delete(node);
+    callFreeNames.delete(node);
     const callee = context.getType(node.d.leftExpr);
     // A module's call runs its forward (gpt(tokens) binds forward's idx: long[B, T]).
     let calleeType: FunctionType | undefined = isFunction(callee) ? callee : undefined;
@@ -3571,6 +3585,10 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
     const used = new Set(
         shapeTextsOf(resultType).flatMap((text) => text.match(/[A-Za-z_][A-Za-z0-9_]*|\.\.\./g) ?? [])
     );
+    const free = [...used].filter((name) => name !== '...' && !sizes.has(name));
+    if (free.length > 0) {
+        callFreeNames.set(node, new Set(free));
+    }
     const shown = [...sizes.entries()].filter(([name, size]) => used.has(name) && !hasUnknownDim(size));
     if (shown.length > 0) {
         // Like keyword arguments, the callee's name first: B=2, n=batch, ...=[B, T].
@@ -4445,6 +4463,9 @@ interface CommentPair {
     comment: { specs: ShapeSpec[]; each?: boolean | undefined };
     written: ShapeSpec[];
     inferred: (string | undefined)[];
+
+    // Names in the inferred shapes that a call left free (see callFreeNames).
+    freeNames?: Set<string> | undefined;
 }
 
 function pairAgrees(pair: CommentPair | undefined): pair is CommentPair {
@@ -4520,7 +4541,9 @@ function assignmentPair(
         }
     }
     const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
-    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred };
+    const right = node.d.rightExpr;
+    const freeNames = right.nodeType === ParseNodeType.Call ? callFreeNames.get(right) : undefined;
+    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred, freeNames };
 }
 
 // A return's trailing shape comment the fork works out anyway (`return self.lm_head(h)  # [B, T, V]`).
@@ -4822,6 +4845,17 @@ function isNumberDim(dim: string): boolean {
     return /^\d+$/.test(dim.trim());
 }
 
+// The free names of the pair being checked (checkPair sets them around its checks).
+let checkFreeNames: Set<string> | undefined;
+
+function dimNames(dim: string): string[] {
+    return dim.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+}
+
+function isBareName(dim: string): boolean {
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(dim);
+}
+
 function dimStatus(written: string, inferred: string): ShapeDimStatus {
     // `(B*T)` is `B*T`: the parentheses only group it.
     const ungroup = (dim: string) => {
@@ -4847,7 +4881,24 @@ function dimStatus(written: string, inferred: string): ShapeDimStatus {
     // A name may stand for a number (`torch.randn(2, 6)  # [B, T]`), but not for the 1 that
     // keepdim or unsqueeze leaves: `[B, T, D]` on a `[B, T, 1]` is a slip.
     if (isNumberDim(written) !== isNumberDim(inferred)) {
+        // A name the call left free can be any size, 1 too (`encode(tok, '')  # long[1, 1]`).
+        if (isNumberDim(written) && checkFreeNames?.has(inferred)) {
+            return 'unverified';
+        }
         return written.trim() === '1' || inferred.trim() === '1' ? 'mismatch' : 'unverified';
+    }
+    // New names for a size worked out from others (`[B, L, H, T, T]` or `T+1` on 2*N+1) are an
+    // alias; sides sharing a name (T vs T+1, Dh vs Dh//2*2) are a slip, and so are two different
+    // single names (V vs D).
+    const writtenNames = dimNames(written);
+    const inferredNames = dimNames(inferred);
+    if (
+        !(isBareName(written) && isBareName(inferred)) &&
+        writtenNames.length > 0 &&
+        inferredNames.length > 0 &&
+        !writtenNames.some((name) => inferredNames.includes(name))
+    ) {
+        return 'unverified';
     }
     // A long name (a variable: `batch_size`, `cfg.n_embd`) the dims legend doesn't print as a
     // letter may be what the other side calls B or E.
@@ -5020,11 +5071,13 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
 
     // The tensors as the comment writes them (an `each` spec once), each against every value it
     // describes: a dim confirmed by all, a mismatch if any disagrees.
+    checkFreeNames = pair.freeNames;
     const perValue = pair.written.map((spec, index) => {
         const out: TensorCheck[] = [];
         checkSpec(spec, inferredSpec(pair.inferred[index]), out);
         return out;
     });
+    checkFreeNames = undefined;
     const textTensors: TensorCheck[] = [];
     if (pair.comment.each) {
         perValue[0]?.forEach((first, tensorIndex) => {

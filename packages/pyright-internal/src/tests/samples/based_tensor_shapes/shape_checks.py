@@ -52,3 +52,17 @@ def rope_halves(x: torch.Tensor, f: torch.Tensor):
     back = pairs.flatten(-2)  # [B, T, Dh]
     floor = torch.stack([f, f], -1).flatten(-2)  # [Dh]
     return g, back, floor
+
+
+def encode_like(text: str):
+    # out: long[1, T]
+    return torch.zeros(1, len(text), dtype=torch.long)
+
+
+# A name the call leaves free takes any size; a new name for a worked-out size is an alias.
+def free_and_alias(N: int):
+    eot = encode_like("")  # long[1, 1]
+    rows = torch.zeros(2, 2 * N + 1)  # [B, T]
+    off = torch.zeros(2, T + 1)  # [B, T]
+    shifted = torch.zeros(2, 2 * N + 1)  # [B, K+1]
+    return eot, rows, off, shifted

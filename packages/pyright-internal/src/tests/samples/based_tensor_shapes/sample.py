@@ -278,3 +278,14 @@ def windows(xs: Tensor, d: Tensor, ix: Tensor, i: int, n: int):
     reveal_type(a + b, expected_text="Tensor[≤n, T]")
     c = torch.zeros(3, 4)  # [<= B, T]
     reveal_type(c, expected_text="Tensor[≤B, T]")
+
+
+# A shape comment on an Any value makes it a tensor, as an unannotated parameter's shape line does.
+def any_values(zs, W):
+    write = zs[0][0, -1] @ W  # [D]
+    reveal_type(write, expected_text="Tensor[D]")
+    a, b = zs  # [B], [T, E]
+    reveal_type(a, expected_text="Tensor[B]")
+    reveal_type(b, expected_text="Tensor[T, E]")
+    none = print()  # [D]
+    reveal_type(none, expected_text="None")
