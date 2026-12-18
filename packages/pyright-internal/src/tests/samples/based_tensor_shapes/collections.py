@@ -251,6 +251,19 @@ def written(c: Counted, x: Tensor):
     reveal_type(bare, expected_text="tuple[Tensor, Tensor]")  # a plain shape doesn't spread: `each`
     rows = x.view(2, -1)  # [(B*T), E]
     reveal_type(rows, expected_text="Tensor[(B*T), E]")  # parens in a dim: still a tensor
+    ids = [x.long() for _ in range(4)]  # 4 * [long[B, T]]
+    reveal_type(ids, expected_text="list[4 * Tensor long[B, T]]")  # a dtype on a list's element
+    masks = {}  # {str: bool[B, T]}
+    reveal_type(masks, expected_text="dict[str, Tensor bool[B, T]]")
+    kept = [x.long()]  # [[B, T]]
+    reveal_type(kept, expected_text="list[Tensor long[B, T]]")  # none written: the dtype stays
+    means, others = [], []  # each 4 * [L * [[T, H]]]
+    reveal_type(others, expected_text="list[4 * list[L * Tensor[T, H]]]")  # an empty list of lists
+    reveal_type(means[0][1], expected_text="Tensor[T, H]")
+    by_name = {}  # {str: [[B, T]]}
+    reveal_type(by_name, expected_text="dict[str, list[Tensor[B, T]]]")
+    records = []  # [{str: [D]}]
+    reveal_type(records, expected_text="list[dict[str, Tensor[D]]]")
 
 
 # An empty dict takes its key type and values from the comment, as an empty list does.
@@ -415,3 +428,18 @@ def shared_docstring(a: Tensor, b: Tensor):
     """
     reveal_type(a, expected_text="Tensor[B, T]")
     reveal_type(b, expected_text="Tensor[B, T]")
+
+
+# A list comment on a return line shapes the function's result, the count too (a list
+# comprehension is one value, not names to unpack); a declared `-> list[Tensor]` takes it.
+def layer_outputs(x: Tensor) -> list[Tensor]:
+    return [x for _ in range(4)]  # L * [[B, T]]
+
+
+def untyped_outputs(zs: dict):
+    return [zs[i] for i in range(4)]  # L * [[B, T, H]]
+
+
+def returned_lists(x: Tensor):
+    reveal_type(layer_outputs(x), expected_text="list[L * Tensor[B, T]]")
+    reveal_type(untyped_outputs({})[0], expected_text="Tensor[B, T, H]")  # Unknown elements: tensors

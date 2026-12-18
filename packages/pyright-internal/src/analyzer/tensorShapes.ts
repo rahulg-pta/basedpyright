@@ -34,7 +34,19 @@ import {
 import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
-import { ClassType, FunctionType, OverloadedType, Type, isAnyOrUnknown, isClass, isClassInstance, isFunction, isOverloaded, isUnion } from './types';
+import {
+    ClassType,
+    FunctionType,
+    OverloadedType,
+    Type,
+    UnknownType,
+    isAnyOrUnknown,
+    isClass,
+    isClassInstance,
+    isFunction,
+    isOverloaded,
+    isUnion,
+} from './types';
 import { doForEachSubtype, getSpecializedTupleType, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
 import { Shape, ShapeSeparator, isSameShapeText, parseShape, restyleShape, splitTopLevel } from './shapeText';
 
@@ -134,14 +146,8 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
                 if (!typeArgs || typeArgs.length === 0) {
                     return subtype;
                 }
-                let element = typeArgs[0];
-                // An empty list: tensors are what it will hold.
-                if (isAnyOrUnknown(element) && spec.element.kind === 'tensor') {
-                    const tensorClass = options?.getTensorType?.();
-                    if (tensorClass) {
-                        element = ClassType.cloneAsInstance(tensorClass);
-                    }
-                }
+                // An empty list: what the comment says it will hold (tensors, or lists or dicts of them).
+                const element = isAnyOrUnknown(typeArgs[0]) ? emptyElement(spec.element, options) ?? typeArgs[0] : typeArgs[0];
                 const shaped = applySpec(element, spec.element, options);
                 let result =
                     shaped === typeArgs[0]
@@ -160,13 +166,7 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
                 }
                 // An empty dict: the comment's key type and tensors are what it will hold.
                 let key = typeArgs[0];
-                let value = typeArgs[1];
-                if (isAnyOrUnknown(value) && spec.value.kind === 'tensor') {
-                    const tensorClass = options?.getTensorType?.();
-                    if (tensorClass) {
-                        value = ClassType.cloneAsInstance(tensorClass);
-                    }
-                }
+                const value = isAnyOrUnknown(typeArgs[1]) ? emptyElement(spec.value, options) ?? typeArgs[1] : typeArgs[1];
                 if (isAnyOrUnknown(key) && value !== typeArgs[1]) {
                     key = options?.getBuiltinType?.(spec.key) ?? key;
                 }
@@ -203,6 +203,29 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
                     args.map((arg, index) => ({ ...arg, type: applySpec(arg.type, spec.items[index], options) }))
                 );
             });
+    }
+}
+
+// What an empty list or dict holds, by its comment: a tensor for `[[C]]`, a list for
+// `[L * [[T, D]]]`, a dict for `[{str: [D]}]` (then shaped by applySpec, as a value would be).
+function emptyElement(spec: ShapeSpec, options: ShapeCommentOptions | undefined): Type | undefined {
+    switch (spec.kind) {
+        case 'tensor': {
+            const tensorClass = options?.getTensorType?.();
+            return tensorClass ? ClassType.cloneAsInstance(tensorClass) : undefined;
+        }
+        case 'list':
+        case 'dict': {
+            // list[Unknown] / dict[Unknown, Unknown], for applySpec to fill in.
+            const builtin = options?.getBuiltinType?.(spec.kind);
+            if (!builtin || !isClassInstance(builtin)) {
+                return undefined;
+            }
+            const params = builtin.shared.typeParams;
+            return ClassType.specialize(builtin, params.map(() => UnknownType.create()));
+        }
+        default:
+            return undefined;
     }
 }
 

@@ -66,3 +66,12 @@ def free_and_alias(N: int):
     off = torch.zeros(2, T + 1)  # [B, T]
     shifted = torch.zeros(2, 2 * N + 1)  # [B, K+1]
     return eot, rows, off, shifted
+
+
+# A dtype on a list's element is checked; with none written, the worked-out dtype is kept.
+def dtype_in_list(texts: list[str]):
+    rows = [encode_like(t) for t in texts]  # [long[1, T]]
+    counted = [encode_like(t) for t in texts]  # 2 * [long[1, T]]
+    plain = [encode_like(t) for t in texts]  # [[1, T]]
+    wrong = [encode_like(t) for t in texts]  # [bool[1, T]]
+    return rows, counted, plain, wrong

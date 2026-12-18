@@ -108,6 +108,10 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '65 unverified [B, T] B:u T:u', // T: a new name for 2*N+1
         '66 mismatch [B, T] B:u T:m', // T+1 isn't T
         '67 unverified [B, K+1] B:u K+1:u', // K+1 may be 2*N+1
+        '73 confirmed [long[1, T]] long:c 1:c T:c', // a dtype on a list's element
+        '74 confirmed 2 * [long[1, T]] long:c 1:c T:c',
+        '75 confirmed [[1, T]] 1:c T:c', // none written: not held against long
+        '76 mismatch [bool[1, T]] bool:m 1:c T:c',
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays

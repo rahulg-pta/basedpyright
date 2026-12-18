@@ -22178,7 +22178,12 @@ export function createTypeEvaluator(
                                         // A shape comment on the return (`return x  # [B, T]`).
                                         const returnShape = returnNode.d.shapeComment;
                                         if (returnShape && !isShapeMarker(returnShape)) {
-                                            returnType = applyShapeComment(returnType, returnShape, returnNode.d.expr);
+                                            returnType = applyShapeComment(
+                                                returnType,
+                                                returnShape,
+                                                returnShapeTarget(returnNode.d.expr),
+                                                shapeOptions(returnNode)
+                                            );
                                         }
 
                                         // If the type is a special form, use the special form instead.
@@ -26528,12 +26533,19 @@ export function createTypeEvaluator(
             const returnShape = returnNode.d.shapeComment;
             returnTypes.push(
                 returnShape && !isShapeMarker(returnShape)
-                    ? applyShapeComment(result.type, returnShape, returnNode.d.expr)
+                    ? applyShapeComment(result.type, returnShape, returnShapeTarget(expr), shapeOptions(returnNode))
                     : result.type
             );
         }
 
         return returnTypes.length > 0 ? combineTypes(returnTypes) : undefined;
+    }
+
+    // The returned expression, for a return line's comment, when its names take one spec each
+    // (`return x, y  # [B], [T]`): only a tuple. A list (`return [z for z in zs]  # L * [[B, T]]`)
+    // is one value, not names to unpack.
+    function returnShapeTarget(expr: ExpressionNode): ExpressionNode | undefined {
+        return expr.nodeType === ParseNodeType.Tuple ? expr : undefined;
     }
 
     const maxShapedReturnDepth = 8;
@@ -26708,7 +26720,20 @@ export function createTypeEvaluator(
             changed = true;
             return shaped;
         });
-        return changed ? ClassType.specialize(declared, newArgs, /* isTypeArgExplicit */ true) : undefined;
+        if (!changed) {
+            return undefined;
+        }
+        let shapedContainer = ClassType.specialize(declared, newArgs, /* isTypeArgExplicit */ true);
+        // A list's count (`L * [[B, T]]`), when every return agrees on it.
+        const count = matching[0].priv.torchModuleListLength;
+        if (
+            count !== undefined &&
+            declared.priv.torchModuleListLength === undefined &&
+            matching.every((candidate) => candidate.priv.torchModuleListLength === count)
+        ) {
+            shapedContainer = ClassType.cloneForTorchModuleListLength(shapedContainer, count);
+        }
+        return shapedContainer;
     }
 
     // A declared dict, frozendict or SimpleNamespace given the inferred known keys.

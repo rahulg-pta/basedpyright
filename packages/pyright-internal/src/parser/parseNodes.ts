@@ -1252,8 +1252,17 @@ export namespace ShapeComment {
             this.index++;
             this.skipSpaces();
             const next = this.text[this.index];
-            if (dtype === undefined && (next === '[' || next === '(' || next === '{' || /^[A-Za-z0-9_.]+[ \t]*\*[ \t]*[[(]/.test(this.text.slice(this.index)))) {
-                // A list: its element. Else a tensor whose first dim has parens: `[(B*T), E]`.
+            const inner = this.text.slice(this.index);
+            if (
+                dtype === undefined &&
+                (next === '[' ||
+                    next === '(' ||
+                    next === '{' ||
+                    /^[A-Za-z0-9_.]+[ \t]*\*[ \t]*[[(]/.test(inner) ||
+                    dtypeRegEx.test(inner))
+            ) {
+                // A list: its element (`[long[B, T]]` one with a dtype). Else a tensor whose
+                // first dim has parens: `[(B*T), E]`.
                 const save = this.index;
                 const saveClose = this.firstClose;
                 const element = this.spec();
