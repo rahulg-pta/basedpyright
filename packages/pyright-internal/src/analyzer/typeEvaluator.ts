@@ -1666,7 +1666,12 @@ export function createTypeEvaluator(
             !isShapeMarker(argNode.d.shapeComment)
         ) {
             recordUnshapedArgType(argNode, typeResult.type);
-            const shapedType = applyShapeComment(typeResult.type, argNode.d.shapeComment, undefined, shapeOptions(argNode));
+            const shapedType = applyShapeComment(
+                typeResult.type,
+                argNode.d.shapeComment,
+                undefined,
+                shapeOptions(argNode)
+            );
             if (shapedType !== typeResult.type) {
                 typeResult = { ...typeResult, type: shapedType };
             }
@@ -3603,7 +3608,10 @@ export function createTypeEvaluator(
             const plain = getTypeOfIterator(
                 {
                     ...typeResult,
-                    type: ClassType.cloneForTensorDtype(ClassType.cloneForTensorShape(typeResult.type, undefined), undefined),
+                    type: ClassType.cloneForTensorDtype(
+                        ClassType.cloneForTensorShape(typeResult.type, undefined),
+                        undefined
+                    ),
                 },
                 isAsync,
                 errorNode,
@@ -12723,7 +12731,8 @@ export function createTypeEvaluator(
 
         let returnType = callResult.returnType ?? UnknownType.create();
         if (!callResult.argumentErrors) {
-            returnType = getTorchSequentialReturnType(errorNode, expandedCallType, argList, recursionCount) ?? returnType;
+            returnType =
+                getTorchSequentialReturnType(errorNode, expandedCallType, argList, recursionCount) ?? returnType;
         }
         if (
             isTypeVar(unexpandedCallType) &&
@@ -19343,6 +19352,37 @@ export function createTypeEvaluator(
         return undefined;
     }
 
+    // Whether the target is x['key'] with a string literal key, on a dict that knows its keys.
+    function isLiteralKeyWriteToKnownDict(target: ExpressionNode): boolean {
+        if (target.nodeType !== ParseNodeType.Index || getLiteralKeyOfIndex(evaluatorInterface, target) === undefined) {
+            return false;
+        }
+        return hasDictWithKnownEntries(getTypeOfExpression(target.d.leftExpr, EvalFlags.IndexBaseDefaults).type);
+    }
+
+    // Whether the value's own type, evaluated without an expected type, fits valueType.
+    function fitsOnItsOwn(valueExpr: ExpressionNode, valueType: Type, flags = EvalFlags.None): boolean {
+        const ownType = useSpeculativeMode(valueExpr, () => getTypeOfExpression(valueExpr, flags));
+        return !ownType.isIncomplete && assignType(valueType, ownType.type);
+    }
+
+    // Code flow: the type x['key'] holds after x['key'] = value, as a variable's after
+    // `name = value`: value's own type (the dict's value type only for a value that doesn't fit
+    // it on its own), with the line's shape comment applied. Evaluated speculatively, so the
+    // value's cached type isn't changed.
+    function getTypeOfDictKeyWrite(node: AssignmentNode, valueType: Type | undefined): Type {
+        const valueExpr = node.d.rightExpr;
+        const expected = valueType && !fitsOnItsOwn(valueExpr, valueType) ? valueType : undefined;
+        let type = useSpeculativeMode(
+            valueExpr,
+            () => getTypeOfExpression(valueExpr, EvalFlags.None, makeInferenceContext(expected)).type
+        );
+        if (node.d.shapeComment && !isShapeMarker(node.d.shapeComment)) {
+            type = applyShapeComment(type, node.d.shapeComment, node.d.leftExpr, shapeOptions(node));
+        }
+        return type;
+    }
+
     function cachedAssignmentTargetMayHaveDeclaredType(expression: ExpressionNode): boolean {
         switch (expression.nodeType) {
             case ParseNodeType.Name: {
@@ -19489,6 +19529,19 @@ export function createTypeEvaluator(
             if (declaredType) {
                 const liveTypeVarScopes = getTypeVarScopesForNode(node);
                 declaredType = makeTypeVarsBound(declaredType, liveTypeVarScopes);
+            }
+
+            // x['key'] = value on a dict that knows its keys works like a variable: value
+            // keeps its own type, not one taken from the dict's other values
+            // (`run['means'] = [z.mean(0) for z in zs]` isn't list[Tensor[B, T, H, Dh]] because
+            // run['zs'] is). Only a value that doesn't fit the dict's value type on its own
+            // (`d['b'] = [True]` with list[int] values) is still evaluated against it.
+            if (
+                declaredType &&
+                isLiteralKeyWriteToKnownDict(node.d.leftExpr) &&
+                fitsOnItsOwn(node.d.rightExpr, declaredType, flags)
+            ) {
+                declaredType = undefined;
             }
 
             const srcTypeResult = getTypeOfExpression(node.d.rightExpr, flags, makeInferenceContext(declaredType));
@@ -26571,7 +26624,9 @@ export function createTypeEvaluator(
 
     // A torch Tensor with no shape: a `-> Tensor` annotation keeps the shape the body gives.
     function isShapeableTensor(type: ClassType) {
-        return ClassType.isShapedArray(type) && type.priv.tensorShape === undefined && type.priv.tensorDtype === undefined;
+        return (
+            ClassType.isShapedArray(type) && type.priv.tensorShape === undefined && type.priv.tensorDtype === undefined
+        );
     }
 
     // Whether a dict, frozendict or SimpleNamespace without known keys appears in the type.
@@ -32307,6 +32362,7 @@ export function createTypeEvaluator(
         getEffectiveTypeOfSymbolForUsage,
         getInferredTypeOfDeclaration,
         getDeclaredTypeForExpression,
+        getTypeOfDictKeyWrite,
         getDeclaredReturnType,
         getInferredReturnType,
         getBestOverloadForArgs,

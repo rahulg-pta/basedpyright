@@ -443,3 +443,20 @@ def untyped_outputs(zs: dict):
 def returned_lists(x: Tensor):
     reveal_type(layer_outputs(x), expected_text="list[L * Tensor[B, T]]")
     reveal_type(untyped_outputs({})[0], expected_text="Tensor[B, T, H]")  # Unknown elements: tensors
+
+
+# A new key works like a variable: its value keeps its own shape, not the shape of the dict's
+# other values (`run['means']` was list[L * Tensor[B, T, H]], from run['zs']).
+def key_like_variable(zs: list[Tensor], plain: list[Tensor]):
+    run = {"zs": zs}  # {str: L * [[B, T, H]]}
+    run["means"] = [z.mean(0) for z in plain]
+    reveal_type(run["means"], expected_text="list[Tensor]")
+    means = [z.mean(0) for z in plain]
+    reveal_type(means, expected_text="list[Tensor]")
+    run["sums"] = [z.sum(0) for z in plain]  # L * [[T, H]]
+    reveal_type(run["sums"], expected_text="list[L * Tensor[T, H]]")
+    sized = {"x": torch.zeros(2, 3)}
+    sized["one"] = plain[0].mean(0)  # [T, H]
+    reveal_type(sized["one"], expected_text="Tensor[T, H]")  # the comment, as on a variable
+    sized["y"] = torch.zeros(4, 5)  # [N, M]
+    reveal_type(sized["y"], expected_text="Tensor[N, M]")  # the comment beats worked-out sizes

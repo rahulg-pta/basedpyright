@@ -491,21 +491,12 @@ export function getCodeFlowEngine(
                 }
 
                 // The assigned value's type. Don't evaluate the assignment statement for a
-                // plain assignment: its target refers to this flow node. Evaluate its value
-                // speculatively instead, expecting the dict's value type as __setitem__
-                // does, so the cached type of the value isn't changed.
+                // plain assignment: its target refers to this flow node. The key takes the
+                // value as a variable would (its own type, the line's shape comment).
                 let assignedType: Type | undefined;
                 const parentNode = targetNode.parent;
                 if (parentNode?.nodeType === ParseNodeType.Assignment && parentNode.d.leftExpr === targetNode) {
-                    const valueExpr = parentNode.d.rightExpr;
-                    const expectedValueType = getDictValueTypeArg(type);
-                    assignedType = evaluator.useSpeculativeMode(valueExpr, () =>
-                        evaluator.getTypeOfExpression(
-                            valueExpr,
-                            EvalFlags.None,
-                            expectedValueType ? makeInferenceContext(expectedValueType) : undefined
-                        )
-                    ).type;
+                    assignedType = evaluator.getTypeOfDictKeyWrite(parentNode, getDictValueTypeArg(type));
                 } else if (
                     parentNode?.nodeType === ParseNodeType.AugmentedAssignment &&
                     parentNode.d.destExpr === targetNode
@@ -734,7 +725,12 @@ export function getCodeFlowEngine(
                                 if (flowTypeResult.type) {
                                     flowTypeResult.type = isMatchingExpression(reference, targetExpr)
                                         ? applyCall(flowTypeResult.type)
-                                        : applyWriteThroughElement(flowTypeResult.type, reference, targetExpr, applyCall);
+                                        : applyWriteThroughElement(
+                                              flowTypeResult.type,
+                                              reference,
+                                              targetExpr,
+                                              applyCall
+                                          );
                                 }
                                 return flowTypeResult;
                             });

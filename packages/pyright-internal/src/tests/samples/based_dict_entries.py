@@ -75,6 +75,15 @@ def writes() -> None:
     # This should generate an error: writes are still checked against the value type.
     scores["math"] = "A"
 
+    # A written value keeps its own type, as a variable's does; only one that doesn't fit the
+    # value type on its own is evaluated against it.
+    rows = {"a": [1]}
+    rows["c"] = []  # as `c = []`, not list[int] from rows["a"]
+    reveal_type(rows["c"], expected_text="list[Unknown]")
+    floats = {"a": [1.5]}
+    floats["b"] = [1]  # list[int] doesn't fit list[float]: [1] is read as list[float]
+    reveal_type(floats["b"], expected_text="list[float]")
+
 
 def writes_with_unknown_keys(key: str) -> None:
     scores = {"math": 90, "art": 75}
