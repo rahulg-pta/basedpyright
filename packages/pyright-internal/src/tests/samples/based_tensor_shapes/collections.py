@@ -460,3 +460,47 @@ def key_like_variable(zs: list[Tensor], plain: list[Tensor]):
     reveal_type(sized["one"], expected_text="Tensor[T, H]")  # the comment, as on a variable
     sized["y"] = torch.zeros(4, 5)  # [N, M]
     reveal_type(sized["y"], expected_text="Tensor[N, M]")  # the comment beats worked-out sizes
+
+
+# A parameter's shape line takes a container's spec, as a variable's comment does (before: only
+# a tensor's; `stories: [long[T]]` left list[Tensor]). Prose may follow it.
+def param_containers(stories: list[Tensor], zs: list[Tensor], acts: dict[str, Tensor], pair: tuple[Tensor, Tensor]):
+    """Lists, dicts and tuples.
+
+    stories: [long[T]], each starting with its eot
+    acts: {str: [B, T, D]}
+    """
+    # zs: L * [[T, H]]
+    # pair: [B], long[T]
+    reveal_type(stories, expected_text="list[Tensor long[T]]")
+    for story in stories:
+        reveal_type(story, expected_text="Tensor long[T]")
+    reveal_type(zs, expected_text="list[L * Tensor[T, H]]")
+    reveal_type(torch.stack(zs), expected_text="Tensor[L, T, H]")
+    reveal_type(acts["embed"], expected_text="Tensor[B, T, D]")
+    reveal_type(pair, expected_text="tuple[Tensor[B], Tensor long[T]]")
+
+
+def param_container_line(
+    xs: list[Tensor],  # [[B, T]]
+    ys: list[Tensor],
+):
+    reveal_type(xs, expected_text="list[Tensor[B, T]]")
+    reveal_type(ys, expected_text="list[Tensor]")
+
+
+# Several names: one spec each, left to right, or one for all.
+def param_names(xs: list[Tensor], ys: list[Tensor], a: Tensor, b: list[Tensor]):
+    # xs, ys: [[B]]
+    # a, b: [T], [[T, H]]
+    reveal_type(ys, expected_text="list[Tensor[B]]")
+    reveal_type(a, expected_text="Tensor[T]")
+    reveal_type(b, expected_text="list[Tensor[T, H]]")
+
+
+# Without an annotation, a container spec makes a list or dict of tensors, as a tensor's makes one.
+def param_unannotated(stories, acts):
+    # stories: [long[T]]
+    # acts: {str: [B, T, D]}
+    reveal_type(stories, expected_text="list[Tensor long[T]]")
+    reveal_type(acts, expected_text="dict[str, Tensor[B, T, D]]")

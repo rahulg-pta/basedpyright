@@ -427,17 +427,30 @@ function getShapeLines(functionNode: FunctionNode): string[] {
 }
 
 // A parameter's shape from its function's docstring or top comments: a line `name: [shape]`,
-// maybe with a dtype (`idx: long[B, T]`). `x, y: [B]` (or `x, y: each [B]`) gives both the shape.
+// maybe with a dtype (`idx: long[B, T]`), or a container's spec, as a variable's comment writes it
+// (`stories: [long[T]]`, `zs: L * [[T, H]]`, `acts: {str: [B, T, D]}`, `pair: [B], [T]` a tuple).
+// `x, y: [B]` (or `x, y: each [B]`) gives both the shape, `x, y: [B], [T]` one each. `spec` is
+// what's written; `shape` and `dtype` are set when it's a tensor.
 export interface ParamShape {
-    shape: string;
+    spec: ShapeSpec;
+    shape?: string | undefined;
     dtype?: string | undefined;
+}
+
+function paramShapeOf(spec: ShapeSpec): ParamShape {
+    return spec.kind === 'tensor' ? { spec, shape: spec.shape, dtype: spec.dtype } : { spec };
+}
+
+// One value's spec from a comment's: several make a tuple (`[B], [T]`).
+function singleSpec(specs: ShapeSpec[]): ShapeSpec {
+    return specs.length === 1 ? specs[0] : { kind: 'tuple', items: specs };
 }
 
 export function getParamShapeFromDocstring(paramNode: ParameterNode): ParamShape | undefined {
     // A comment at the end of the parameter's line comes first: `x: Tensor,  # [B, T]`.
     const comment = paramNode.d.shapeComment;
-    if (comment && !isShapeMarker(comment) && comment.specs.length === 1 && comment.specs[0].kind === 'tensor') {
-        return { shape: comment.shape, dtype: comment.dtype };
+    if (comment && !isShapeMarker(comment) && !comment.each) {
+        return paramShapeOf(singleSpec(comment.specs));
     }
     const name = paramNode.d.name?.d.value;
     const functionNode = paramNode.parent;
@@ -445,25 +458,41 @@ export function getParamShapeFromDocstring(paramNode: ParameterNode): ParamShape
         return undefined;
     }
     for (const line of getShapeLines(functionNode as FunctionNode)) {
-        // `x: [B, T, C] or [B, T - 1, C]` isn't one shape.
-        const match = line.match(
-            /^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*((?:each\s+)?[a-z0-9]*\[[^\]]*\])(?!\s*or\b)/
-        );
+        const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*(.*)$/);
         const names = match?.[1].split(',').map((text) => text.trim());
         // Several names are parameters sharing a shape only when they all are: prose (`first, x: [..]`) isn't.
         const params = (functionNode as FunctionNode).d.params;
         if (
-            match &&
-            names!.includes(name) &&
-            (names!.length === 1 || names!.every((text) => params.some((param) => param.d.name?.d.value === text)))
+            !match ||
+            !names!.includes(name) ||
+            (names!.length > 1 && !names!.every((text) => params.some((param) => param.d.name?.d.value === text)))
         ) {
-            const parsed = ShapeComment.parse(match[2]);
-            if (parsed && parsed.specs.length === 1 && parsed.specs[0].kind === 'tensor') {
-                return { shape: parsed.shape, dtype: parsed.dtype };
-            }
+            continue;
+        }
+        const parsed = ShapeComment.parse(match[2]);
+        // `x: [B, T, C] or [B, T - 1, C]` isn't one shape.
+        if (!parsed || /^\s*or\b/.test(match[2].slice(parsed.length)) || isShapeMarker({ ...parsed, closeBracketOffset: 0 })) {
+            continue;
+        }
+        if (parsed.each || parsed.specs.length === 1) {
+            return paramShapeOf(parsed.specs[0]);
+        }
+        if (names!.length === 1) {
+            return paramShapeOf(singleSpec(parsed.specs));
+        }
+        // One spec per name, left to right.
+        if (parsed.specs.length === names!.length) {
+            return paramShapeOf(parsed.specs[names!.indexOf(name)]);
         }
     }
     return undefined;
+}
+
+// A value of the type a spec writes, for a parameter with no annotation: a tensor for `[B, T]`, a
+// list or dict of tensors for `[[B, T]]` or `{str: [B, T]}`.
+export function typeForSpec(spec: ShapeSpec, options: ShapeCommentOptions): Type | undefined {
+    const empty = emptyElement(spec, options);
+    return empty ? applySpec(empty, spec, options) : undefined;
 }
 
 // The shape of what iterating a tensor of this shape gives: [3, B, T] gives [B, T].

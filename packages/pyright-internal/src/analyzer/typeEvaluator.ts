@@ -423,9 +423,10 @@ import {
     applyShapeComment,
     ShapeCommentOptions,
     recordUnshapedArgType,
-    applyTensorShape,
     getIteratedTensorShape,
     getParamShapeFromDocstring,
+    applySpec,
+    typeForSpec,
     getReturnShapeFromDocstring,
     getShapeCommentForTarget,
     getRegisteredBuffer,
@@ -3956,7 +3957,11 @@ export function createTypeEvaluator(
         if (!tensorClass || !isInstantiableClass(tensorClass) || !ClassType.isTorchTensor(tensorClass)) {
             return undefined;
         }
-        const tensorType = applyTensorShape(ClassType.cloneAsInstance(tensorClass), shape.shape, shape.dtype);
+        // A container's spec (`# xs: [[B, T]]`) gives a list or dict of tensors.
+        const tensorType = typeForSpec(shape.spec, shapeOptions(param));
+        if (!tensorType) {
+            return undefined;
+        }
         const defaultValue = param.d.defaultValue;
         if (defaultValue?.nodeType === ParseNodeType.Constant && defaultValue.d.constType === KeywordType.None) {
             return combineTypes([tensorType, getNoneType()]);
@@ -21526,10 +21531,10 @@ export function createTypeEvaluator(
                     } else {
                         annotatedType = getTypeOfParamAnnotation(paramTypeNode, param.d.category);
 
-                        // A docstring line `name: [shape]` gives a tensor parameter that shape.
+                        // A docstring line `name: [shape]` gives a tensor parameter that shape, a container its spec (`xs: [[B, T]]`).
                         const paramShape = getParamShapeFromDocstring(param);
                         if (paramShape !== undefined) {
-                            annotatedType = applyTensorShape(annotatedType, paramShape.shape, paramShape.dtype);
+                            annotatedType = applySpec(annotatedType, paramShape.spec, shapeOptions(param));
                         }
                     }
 
@@ -23409,7 +23414,7 @@ export function createTypeEvaluator(
             // evaluated on its own (an editor's first request in a file) needs it too.
             const paramShape = getParamShapeFromDocstring(param);
             if (paramShape !== undefined) {
-                annotatedType = applyTensorShape(annotatedType, paramShape.shape, paramShape.dtype);
+                annotatedType = applySpec(annotatedType, paramShape.spec, shapeOptions(param));
             }
 
             const liveTypeVarScopes = getTypeVarScopesForNode(param);
@@ -25323,10 +25328,10 @@ export function createTypeEvaluator(
                 if (typeAnnotationNode) {
                     let declaredType = getTypeOfParamAnnotation(typeAnnotationNode, declaration.node.d.category);
 
-                    // A docstring line `name: [shape]` gives a tensor parameter that shape.
+                    // A docstring line `name: [shape]` gives a tensor parameter that shape, a container its spec (`xs: [[B, T]]`).
                     const paramShape = getParamShapeFromDocstring(declaration.node);
                     if (paramShape !== undefined) {
-                        declaredType = applyTensorShape(declaredType, paramShape.shape, paramShape.dtype);
+                        declaredType = applySpec(declaredType, paramShape.spec, shapeOptions(declaration.node));
                     }
 
                     const liveTypeVarScopes = getTypeVarScopesForNode(declaration.node);
