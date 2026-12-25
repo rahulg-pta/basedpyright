@@ -48,7 +48,7 @@ import {
     isUnion,
 } from './types';
 import { doForEachSubtype, getSpecializedTupleType, isTupleClass, mapSubtypes, requiresSpecialization, specializeTupleClass } from './typeUtils';
-import { Shape, ShapeSeparator, isSameShapeText, parseShape, restyleShape, splitTopLevel } from './shapeText';
+import { Shape, ShapeSeparator, exactDivisions, isSameShapeText, parseShape, restyleShape, splitTopLevel } from './shapeText';
 
 // `# [?]`: no shape of its own, it asks the editor to show the worked-out one there.
 // (`# []` is a 0-d tensor: an editor types the closing bracket for you, so an empty pair
@@ -644,9 +644,9 @@ function addDims(dims: string[]): string {
     for (const dim of dims) {
         add(parseDimSum(dim));
     }
-    // Parts that divide evenly add up: Dh/2 and Dh/2 is Dh (`//` stays: it may round down).
+    // Parts that divide evenly add up: Dh/2 and Dh/2 is Dh, 2*(Dh/2) too (`n//B` stays: it may round down).
     total.atoms.forEach((count, atom) => {
-        if (Math.abs(count) < 2 || !atom.includes('/') || atom.includes('//')) {
+        if (count === 0 || !atom.includes('/') || atom.includes('//') || (Math.abs(count) < 2 && !atom.includes('*'))) {
             return;
         }
         const whole = multiplyDims([String(Math.abs(count)), atom]);
@@ -692,17 +692,22 @@ function canonicalDim(dim: string): string {
     return formatDimSum({ atoms: new Map(atoms), constant: sum.constant });
 }
 
-// `Dh//2` (code that rounds down) and `Dh/2` (a size that divides evenly) are the same size: a
-// dim halved in code is even in practice. Only for comparing: `//` never cancels (Dh//2*2 isn't Dh).
-function exactDivision(dim: string): string {
-    return dim.replace(/\/\//g, '/');
+// A dim for comparing, with its divisions put back together: 2*(D/2) is D. `n//B` never cancels.
+function comparableDim(dim: string): string {
+    return canonicalDim(addDims([exactDivisions(dim)]));
 }
 
+// A size divided by a name may be written `n/B` for the code's `n//B`: the same size, but
+// n//B*B isn't n (it drops the leftover rows).
 function sameDim(dim1: string, dim2: string): boolean {
     if (hasUnknownDim(dim1) || hasUnknownDim(dim2)) {
         return false;
     }
-    return dim1 === dim2 || canonicalDim(exactDivision(dim1)) === canonicalDim(exactDivision(dim2));
+    if (dim1 === dim2 || comparableDim(dim1) === comparableDim(dim2)) {
+        return true;
+    }
+    const withoutFloor = (dim: string) => canonicalDim(dim.replace(/\/\//g, '/'));
+    return withoutFloor(dim1) === withoutFloor(dim2);
 }
 
 function productDim(dims: string[]): string {
@@ -3081,7 +3086,9 @@ function dimExpressionText(node: ExpressionNode, reads: { text: string; dim: str
             return letters.get(last) ?? chain;
         });
     }
-    return text.replace(/\u0000(\d+)\u0000/g, (_, index) => reads[Number(index)].dim);
+    text = exactDivisions(text.replace(/\u0000(\d+)\u0000/g, (_, index) => reads[Number(index)].dim));
+    // Halves put back together: 2 * (D // 2) is D.
+    return text.includes('/') && !text.includes('//') ? addDims([text]) : text;
 }
 
 // ---------------------------------------------------------------------------------------

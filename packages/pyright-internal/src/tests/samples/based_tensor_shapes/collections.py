@@ -128,8 +128,8 @@ def several_indices(p: Tensor, x: Tensor, q: Tensor, m: Tensor, N: int):
 
 
 # `/` in a size divides evenly: every 2nd entry (x[..., 0::2]) or a chunk is Dh/2, and flatten,
-# cat or view put the halves back (Dh/2 and 2 is Dh). `Dh//2` from code is the same size as Dh/2,
-# but `//` never cancels: Dh//2 and 2 flatten to Dh//2*2. outer gives [N, M].
+# cat or view put the halves back (Dh/2 and 2 is Dh). `Dh//2` from code is Dh/2 too.
+# outer gives [N, M].
 def exact_division(x: Tensor, cos: Tensor, y: Tensor, a: Tensor, b: Tensor, N: int):
     """
     x: [B, H, T, Dh]
@@ -148,7 +148,7 @@ def exact_division(x: Tensor, cos: Tensor, y: Tensor, a: Tensor, b: Tensor, N: i
     out = torch.stack([x1 * cos - x2 * cos, x1 * cos + x2 * cos], dim=-1)
     reveal_type(out, expected_text="Tensor[B, H, T, Dh/2, 2]")
     reveal_type(out.flatten(-2), expected_text="Tensor[B, H, T, Dh]")
-    reveal_type(torch.stack([cos, cos], dim=-1).flatten(-2), expected_text="Tensor[T, Dh//2*2]")
+    reveal_type(torch.stack([cos, cos], dim=-1).flatten(-2), expected_text="Tensor[T, Dh]")
     h1, h2 = x.chunk(2, dim=-1)
     reveal_type(h1, expected_text="Tensor[B, H, T, Dh/2]")
     reveal_type(torch.chunk(y, 4, 1)[0], expected_text="Tensor[N, D/4]")

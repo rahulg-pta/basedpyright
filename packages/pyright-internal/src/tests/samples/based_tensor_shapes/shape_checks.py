@@ -75,3 +75,28 @@ def dtype_in_list(texts: list[str]):
     plain = [encode_like(t) for t in texts]  # [[1, T]]
     wrong = [encode_like(t) for t in texts]  # [bool[1, T]]
     return rows, counted, plain, wrong
+
+
+def time_waves(t: torch.Tensor, d: int) -> torch.Tensor:
+    # t: [B]
+    angles = t[:, None] * torch.arange(d // 2)
+    return torch.cat([angles.exp(), -angles], dim=-1)
+
+
+# Halves from `//` go back together; other counts don't.
+def floor_halves(t: torch.Tensor, D: int):
+    # t: [B]
+    waves = time_waves(t, D)  # [B, D]
+    more = torch.cat([waves, t[:, None]], -1)  # [B, D+1]
+    half = torch.zeros(3, D // 2)  # [3, D]
+    three = torch.zeros(3, 3 * (D // 2))  # [3, D]
+    return waves, more, half, three
+
+
+# Dividing by a name keeps its `//`: the slice drops the leftover rows.
+def whole_batches(x: torch.Tensor, n: int, B: int):
+    # x: [n, D]
+    count = torch.zeros(n // B, 3)  # [n/B, 3]
+    rows = torch.zeros(n // B * B, 3)  # [n, 3]
+    kept = x[: n // B * B]  # [n, D]
+    return count, rows, kept

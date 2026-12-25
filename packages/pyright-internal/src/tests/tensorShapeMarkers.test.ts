@@ -99,10 +99,10 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '32 confirmed [B, T, D] B:c T:c D:c', // an `out:` line
         '38 mismatch [B, D] B:m D:m',
         '44 mismatch [B, T] B:m T:m', // a return's comment
-        '50 confirmed [Dh/2] Dh/2:c', // Dh//2 from code is Dh/2
+        '50 confirmed [Dh/2] Dh/2:c', // Dh//2 is read as Dh/2
         '51 confirmed [B, T, Dh/2, 2] B:c T:c Dh/2:c 2:c',
         '52 confirmed [B, T, Dh] B:c T:c Dh:c', // Dh/2 and 2 is Dh
-        '53 mismatch [Dh] Dh:m', // Dh//2 and 2 isn't: // may round down
+        '53 confirmed [Dh] Dh:c', // Dh//2 from code is Dh/2
         '58 partial long[1, T] long:c 1:c T:u',
         '64 partial long[1, 1] long:c 1:c 1:u', // T is encode_like's own: any size
         '65 unverified [B, T] B:u T:u', // T: a new name for 2*N+1
@@ -112,6 +112,13 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '74 confirmed 2 * [long[1, T]] long:c 1:c T:c',
         '75 confirmed [[1, T]] 1:c T:c', // none written: not held against long
         '76 mismatch [bool[1, T]] bool:m 1:c T:c',
+        '89 confirmed [B, D] B:c D:c', // cat of two D//2
+        '90 confirmed [B, D+1] B:c D+1:c',
+        '91 mismatch [3, D] 3:c D:m',
+        '92 mismatch [3, D] 3:c D:m',
+        '99 confirmed [n/B, 3] n/B:c 3:c', // n//B may be written n/B
+        '100 mismatch [n, 3] n:m 3:c', // the leftover rows are dropped
+        '101 partial [n, D] n:u D:c', // at most n//B*B
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays

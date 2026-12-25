@@ -32,6 +32,20 @@ export function splitTopLevel(text: string, isSplit: (char: string) => boolean):
     return parts;
 }
 
+// `D//2` in a shape's text is `D/2`: a size halved in code is even in practice, so dividing by a
+// number is taken as exact, and the halves add back up to D. Dividing by a name stays `n//B`: there
+// the rounding is often the point (`n//B*B` drops the leftover rows). Numbers are worked out: 7//2 is 3.
+export function exactDivisions(text: string): string {
+    if (!text.includes('/')) {
+        return text;
+    }
+    return text
+        .replace(/(^|[[\s,(])(\d+)\/\/?(\d+)(?=$|[\],\s)])/g, (match, before, dividend, divisor) =>
+            Number(divisor) === 0 ? match : `${before}${Math.floor(Number(dividend) / Number(divisor))}`
+        )
+        .replace(/\/\/(?=\d+(?![\w.]))/g, '/');
+}
+
 export function parseShape(text: string): Shape | undefined {
     const trimmed = text.trim();
     if (trimmed === '') {

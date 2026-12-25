@@ -24,7 +24,7 @@ import {
     SpecialBuiltInClassDeclaration,
     VariableDeclaration,
 } from './declaration';
-import { isSameShapeText } from './shapeText';
+import { exactDivisions, isSameShapeText } from './shapeText';
 import { Symbol, SymbolTable } from './symbol';
 
 export const enum TypeCategory {
@@ -1247,7 +1247,7 @@ export namespace ClassType {
 
     export function cloneForTensorShape(classType: ClassType, shape: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
-        newClassType.priv.tensorShape = shape;
+        newClassType.priv.tensorShape = shape === undefined ? undefined : exactDivisions(shape);
         return newClassType;
     }
 
@@ -1275,7 +1275,7 @@ export namespace ClassType {
 
     export function cloneForTensorSignature(classType: ClassType, signature: string | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
-        newClassType.priv.tensorSignature = signature;
+        newClassType.priv.tensorSignature = signature === undefined ? undefined : exactDivisions(signature);
         return newClassType;
     }
 
