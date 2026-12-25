@@ -533,7 +533,8 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '76: Shape comment "[bool[1, T]]" disagrees with the code: the fork works out [long[1, T]] (bool vs long)',
         '91: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D/2] (D vs D/2)',
         '92: Shape comment "[3, D]" disagrees with the code: the fork works out [3, 3*(D/2)] (D vs 3*(D/2))',
-        '100: Shape comment "[n, 3]" disagrees with the code: the fork works out [n//B*B, 3] (n vs n//B*B)',
+        '108: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D+1] (D vs D+1)',
+        '109: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D/H] (D vs D/H)',
     ]);
 
     // Without a shape style, no shapes and no checks.

@@ -117,8 +117,11 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '91 mismatch [3, D] 3:c D:m',
         '92 mismatch [3, D] 3:c D:m',
         '99 confirmed [n/B, 3] n/B:c 3:c', // n//B may be written n/B
-        '100 mismatch [n, 3] n:m 3:c', // the leftover rows are dropped
-        '101 partial [n, D] n:u D:c', // at most n//B*B
+        '100 confirmed [n, 3] n:c 3:c', // n//B*B is taken as n
+        '101 partial [n, D] n:u D:c', // a slice: at most n
+        '107 confirmed [3, D] 3:c D:c',
+        '108 mismatch [3, D] 3:c D:m',
+        '109 mismatch [3, D] 3:c D:m',
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays

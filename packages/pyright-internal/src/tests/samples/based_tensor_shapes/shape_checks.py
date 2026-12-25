@@ -93,10 +93,18 @@ def floor_halves(t: torch.Tensor, D: int):
     return waves, more, half, three
 
 
-# Dividing by a name keeps its `//`: the slice drops the leftover rows.
+# Dividing by a name is exact too; a slice that may drop the leftover rows is at most n.
 def whole_batches(x: torch.Tensor, n: int, B: int):
     # x: [n, D]
     count = torch.zeros(n // B, 3)  # [n/B, 3]
     rows = torch.zeros(n // B * B, 3)  # [n, 3]
     kept = x[: n // B * B]  # [n, D]
     return count, rows, kept
+
+
+# Heads divide D: H * (D // H) is D.
+def head_sizes(D: int, H: int):
+    whole = torch.zeros(3, H * (D // H))  # [3, D]
+    off = torch.zeros(3, H * (D // H) + 1)  # [3, D]
+    part = torch.zeros(3, D // H)  # [3, D]
+    return whole, off, part

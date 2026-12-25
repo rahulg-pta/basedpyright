@@ -504,3 +504,13 @@ def param_unannotated(stories, acts):
     # acts: {str: [B, T, D]}
     reveal_type(stories, expected_text="list[Tensor long[T]]")
     reveal_type(acts, expected_text="dict[str, Tensor[B, T, D]]")
+
+
+# `/` everywhere: a divided size is exact, by a number or a name. A slice shows the rounding: ≤n.
+def divided_sizes(x: Tensor, n: int, B: int, H: int):
+    # x: [n, D]
+    reveal_type(torch.zeros(n // B, 3), expected_text="Tensor[n/B, 3]")
+    reveal_type(torch.zeros(3, H * (n // H)), expected_text="Tensor[3, n]")
+    reveal_type(x[: n // B * B], expected_text="Tensor[≤n, D]")
+    reveal_type(x[: n // B], expected_text="Tensor[≤(n/B), D]")
+    reveal_type(x[:n], expected_text="Tensor[n, D]")

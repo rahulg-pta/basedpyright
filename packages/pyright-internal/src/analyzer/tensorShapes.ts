@@ -644,9 +644,9 @@ function addDims(dims: string[]): string {
     for (const dim of dims) {
         add(parseDimSum(dim));
     }
-    // Parts that divide evenly add up: Dh/2 and Dh/2 is Dh, 2*(Dh/2) too (`n//B` stays: it may round down).
+    // Parts that divide evenly add up: Dh/2 and Dh/2 is Dh, 2*(Dh/2) too.
     total.atoms.forEach((count, atom) => {
-        if (count === 0 || !atom.includes('/') || atom.includes('//') || (Math.abs(count) < 2 && !atom.includes('*'))) {
+        if (count === 0 || !atom.includes('/') || (Math.abs(count) < 2 && !atom.includes('*'))) {
             return;
         }
         const whole = multiplyDims([String(Math.abs(count)), atom]);
@@ -692,22 +692,16 @@ function canonicalDim(dim: string): string {
     return formatDimSum({ atoms: new Map(atoms), constant: sum.constant });
 }
 
-// A dim for comparing, with its divisions put back together: 2*(D/2) is D. `n//B` never cancels.
+// A dim for comparing, with its divisions put back together: 2*(D/2) is D, n//B is n/B.
 function comparableDim(dim: string): string {
     return canonicalDim(addDims([exactDivisions(dim)]));
 }
 
-// A size divided by a name may be written `n/B` for the code's `n//B`: the same size, but
-// n//B*B isn't n (it drops the leftover rows).
 function sameDim(dim1: string, dim2: string): boolean {
     if (hasUnknownDim(dim1) || hasUnknownDim(dim2)) {
         return false;
     }
-    if (dim1 === dim2 || comparableDim(dim1) === comparableDim(dim2)) {
-        return true;
-    }
-    const withoutFloor = (dim: string) => canonicalDim(dim.replace(/\/\//g, '/'));
-    return withoutFloor(dim1) === withoutFloor(dim2);
+    return dim1 === dim2 || comparableDim(dim1) === comparableDim(dim2);
 }
 
 function productDim(dims: string[]): string {
@@ -1869,8 +1863,10 @@ class ShapeInference {
             }
             if (!startValue) {
                 // x[:T] of a T dim is all of it: tril[:T, :T] of a [T, T] buffer is [T, T].
+                // x[: n // B * B] may drop leftover rows: ≤n.
                 const end = this.sizeText(endValue);
-                return end === undefined ? undefined : sameDim(end, dim) ? dim : atMost(end);
+                const mayRound = printExpression(endValue!).includes('//');
+                return end === undefined ? undefined : sameDim(end, dim) && !mayRound ? dim : atMost(end);
             }
             // The length is end - start, worked out: x[i : i + n + 1] is ≤(n+1), x[i:n] is ≤(n-i).
             const start = this.sizeText(startValue);
@@ -3087,8 +3083,8 @@ function dimExpressionText(node: ExpressionNode, reads: { text: string; dim: str
         });
     }
     text = exactDivisions(text.replace(/\u0000(\d+)\u0000/g, (_, index) => reads[Number(index)].dim));
-    // Halves put back together: 2 * (D // 2) is D.
-    return text.includes('/') && !text.includes('//') ? addDims([text]) : text;
+    // Parts put back together: 2 * (D // 2) is D.
+    return text.includes('/') ? addDims([text]) : text;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -4947,7 +4943,7 @@ function dimStatus(written: string, inferred: string): ShapeDimStatus {
         return written.trim() === '1' || inferred.trim() === '1' ? 'mismatch' : 'unverified';
     }
     // New names for a size worked out from others (`[B, L, H, T, T]` or `T+1` on 2*N+1) are an
-    // alias; sides sharing a name (T vs T+1, Dh vs Dh//2*2) are a slip, and so are two different
+    // alias; sides sharing a name (T vs T+1, Dh vs Dh/2) are a slip, and so are two different
     // single names (V vs D).
     const writtenNames = dimNames(written);
     const inferredNames = dimNames(inferred);
