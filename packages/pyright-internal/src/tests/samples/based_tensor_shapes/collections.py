@@ -519,3 +519,54 @@ def divided_sizes(x: Tensor, n: int, B: int, H: int):
     reveal_type(x[: n // B + 1], expected_text="Tensor[≤(n/B+1), D]")
     reveal_type(x[: B // 2], expected_text="Tensor[≤(B/2), D]")
     reveal_type(x[:n], expected_text="Tensor[n, D]")
+
+
+# A whole shape as the sizes: x.shape, x.size(), a slice, a star, two added.
+def whole_shapes(x: torch.Tensor, sizes: tuple[int, ...], n: int):
+    # x: [B, 3, 32, 32]
+    reveal_type(torch.randn(x.shape), expected_text="Tensor[B, 3, 32, 32]")
+    reveal_type(torch.zeros(x.shape, dtype=torch.long), expected_text="Tensor long[B, 3, 32, 32]")
+    reveal_type(torch.randn(*x.shape), expected_text="Tensor[B, 3, 32, 32]")
+    reveal_type(torch.randn(x.shape[:2]), expected_text="Tensor[B, 3]")
+    reveal_type(torch.randn(n, *x.shape[1:]), expected_text="Tensor[n, 3, 32, 32]")
+    reveal_type(torch.randn((*x.shape[:-1], 5)), expected_text="Tensor[B, 3, 32, 5]")
+    reveal_type(torch.randn(x.shape[:-1] + (n,)), expected_text="Tensor[B, 3, 32, n]")
+    reveal_type(torch.randint(0, 5, x.shape), expected_text="Tensor long[B, 3, 32, 32]")
+    reveal_type(x.flatten(1).view(x.shape), expected_text="Tensor[B, 3, 32, 32]")
+    reveal_type(x.view(*x.shape[:2], -1), expected_text="Tensor[B, 3, 32*32]")
+    # Sizes that aren't known give no shape.
+    reveal_type(torch.randn(sizes), expected_text="Tensor")
+    reveal_type(torch.randn(*sizes), expected_text="Tensor")
+    reveal_type(torch.randn((*sizes, 5)), expected_text="Tensor")
+    reveal_type(torch.randn(x.shape[:n]), expected_text="Tensor")
+
+
+def size_of(q: torch.Tensor):
+    # q: [M, T]
+    return q.shape
+
+
+# A shape kept in a variable remembers its dims; it's no tensor, and stays a torch.Size.
+def kept_shapes(x: torch.Tensor, y: torch.Tensor, flag: bool):
+    # x: [B, 3, D]
+    # y: [B, W]
+    s = x.shape
+    reveal_type(s, expected_text="Size[B, 3, D]")
+    reveal_type(torch.randn(s), expected_text="Tensor[B, 3, D]")
+    reveal_type(torch.randn(*s), expected_text="Tensor[B, 3, D]")
+    reveal_type(torch.zeros(s[0], s[-1]), expected_text="Tensor[B, D]")
+    head = s[:2]
+    reveal_type(torch.zeros(head), expected_text="Tensor[B, 3]")
+    # In the caller's names.
+    reveal_type(size_of(y), expected_text="Size[B, W]")
+    reveal_type(torch.zeros(size_of(y)), expected_text="Tensor[B, W]")
+    # One of two shapes: not known.
+    either = x.shape if flag else y.shape
+    reveal_type(either, expected_text="Size")
+    reveal_type(torch.zeros(either), expected_text="Tensor")
+    while flag:
+        s = s[:-1]
+    reveal_type(s, expected_text="Size")
+    plain: torch.Size = x.shape
+    several: list[torch.Size] = [x.shape, y.shape]
+    return plain, several

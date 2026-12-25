@@ -9,7 +9,7 @@ top = logp[-1].argmax(
 )  # [?] the model's guess at each position
 x, y = rows[:, :-1], rows[:, 1:]  # [?]
 a, b = logp, rows  # [?]
-plain = torch.randn(*[3])  # [?]
+plain = torch.randn(*list(logits.shape))  # [?]
 n = 3  # [?]
 
 

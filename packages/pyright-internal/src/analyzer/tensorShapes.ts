@@ -895,11 +895,19 @@ export interface ShapeInferenceContext {
 interface Args {
     positional: ExpressionNode[];
     keywords: Map<string, ExpressionNode>;
+
+    // Positional ones written with a star (`randn(*x.shape)`), when getArgs is asked to take them.
+    unpacked?: Set<ExpressionNode> | undefined;
 }
 
-function getArgs(args: ArgumentNode[], skip = 0): Args | undefined {
+function getArgs(args: ArgumentNode[], skip = 0, takeUnpacked = false): Args | undefined {
     const result: Args = { positional: [], keywords: new Map() };
     for (const arg of args) {
+        if (takeUnpacked && arg.d.argCategory === ArgCategory.UnpackedList) {
+            (result.unpacked ??= new Set()).add(arg.d.valueExpr);
+            result.positional.push(arg.d.valueExpr);
+            continue;
+        }
         if (arg.d.argCategory !== ArgCategory.Simple) {
             return undefined;
         }
@@ -934,6 +942,16 @@ function literalOf(type: Type, className: string): number | boolean | string | u
     return undefined;
 }
 
+// A size argument: its expression, or the dim itself when it comes from a whole shape
+// (`x.shape` of [B, T] gives 'B' and 'T').
+type SizeItem = ExpressionNode | string;
+
+// A torch.Size that remembers its tensor's dims (`s = x.shape` is Size[B, T]). It's no tensor:
+// shapeOf doesn't read them.
+function isTorchSize(type: ClassType): boolean {
+    return type.shared.name === 'Size' && type.shared.fullName.startsWith('torch.');
+}
+
 class ShapeInference {
     constructor(readonly context: ShapeInferenceContext) {}
 
@@ -942,7 +960,7 @@ class ShapeInference {
     }
 
     shapeOfType(type: Type): Shape | undefined {
-        if (isClassInstance(type) && type.priv.tensorShape !== undefined) {
+        if (isClassInstance(type) && type.priv.tensorShape !== undefined && !isTorchSize(type)) {
             return parseShape(type.priv.tensorShape);
         }
         return undefined;
@@ -1097,8 +1115,8 @@ class ShapeInference {
         );
     }
 
-    intOf(node: ExpressionNode | undefined): number | undefined {
-        if (!node) {
+    intOf(node: SizeItem | undefined): number | undefined {
+        if (!node || typeof node === 'string') {
             return undefined;
         }
         const value = literalOf(this.context.getType(node), 'int');
@@ -1141,7 +1159,14 @@ class ShapeInference {
 
     // A size argument as a dim: a number as written, or the expression's text, even when its
     // value is known (expand(C, -1) with C = 3 gives C: the name says more than 3).
-    sizeText(node: ExpressionNode): string | undefined {
+    sizeText(node: SizeItem): string | undefined {
+        if (typeof node === 'string') {
+            return node;
+        }
+        // `*sizes` in a display, of sizes that aren't known.
+        if (node.nodeType === ParseNodeType.Unpack) {
+            return undefined;
+        }
         const isNumberLiteral =
             node.nodeType === ParseNodeType.Number ||
             (node.nodeType === ParseNodeType.UnaryOperation && node.d.expr.nodeType === ParseNodeType.Number);
@@ -1197,6 +1222,17 @@ class ShapeInference {
         ) {
             tensor = node.d.leftExpr.d.leftExpr;
             index = this.intOf(node.d.items[0].d.valueExpr);
+        } else if (
+            // s[0] of `s = x.shape`.
+            node.nodeType === ParseNodeType.Index &&
+            node.d.items.length === 1 &&
+            !node.d.items[0].d.name &&
+            node.d.leftExpr.nodeType === ParseNodeType.Name
+        ) {
+            const dims = this.sizesOf(node.d.leftExpr);
+            const at = this.intOf(node.d.items[0].d.valueExpr);
+            const dim = dims && at !== undefined ? dims[at < 0 ? dims.length + at : at] : undefined;
+            return typeof dim === 'string' ? dim : undefined;
         }
         if (!tensor || index === undefined) {
             return undefined;
@@ -1213,23 +1249,81 @@ class ShapeInference {
         return position >= 0 && position < dims.length ? dims[position] : undefined;
     }
 
-    // Size arguments given one by one or as one tuple or list: view(B, T, -1), view((B, T, -1)).
-    sizeArgs(args: Args): ExpressionNode[] {
-        const first = args.positional[0];
-        if (args.positional.length === 1 && isSizeDisplay(first)) {
-            return first.d.items;
+    // Several sizes in one value: a tuple or list display (`(B, *x.shape[1:])`), a shaped tensor's
+    // `x.shape` or `x.size()`, a slice of one (`x.shape[:-1]`), or two added (`x.shape[:-1] + (V,)`).
+    // `isBeingWorkedOut`: the node's own type is what's asked for, so it can't be read.
+    sizesOf(node: ExpressionNode, isBeingWorkedOut = false): SizeItem[] | undefined {
+        if (isSizeDisplay(node)) {
+            return node.d.items.flatMap((item): SizeItem[] =>
+                item.nodeType === ParseNodeType.Unpack ? this.sizesOf(item.d.expr) ?? [item] : [item]
+            );
+        }
+        if (node.nodeType === ParseNodeType.BinaryOperation && node.d.operator === OperatorType.Add) {
+            const left = this.sizesOf(node.d.leftExpr);
+            const right = left && this.sizesOf(node.d.rightExpr);
+            return left && right ? [...left, ...right] : undefined;
+        }
+        if (node.nodeType === ParseNodeType.Index) {
+            const slice = node.d.items.length === 1 ? node.d.items[0].d.valueExpr : undefined;
+            if (slice?.nodeType !== ParseNodeType.Slice || slice.d.stepValue) {
+                return undefined;
+            }
+            const sizes = this.sizesOf(node.d.leftExpr);
+            const start = this.intOf(slice.d.startValue);
+            const end = this.intOf(slice.d.endValue);
+            if (
+                !sizes ||
+                (slice.d.startValue && start === undefined) ||
+                (slice.d.endValue && end === undefined) ||
+                // How many dims a `...` or an unknown `*sizes` stands for isn't known.
+                sizes.some((size) => (typeof size === 'string' ? size.includes('...') : size.nodeType === ParseNodeType.Unpack))
+            ) {
+                return undefined;
+            }
+            return sizes.slice(start, end);
+        }
+        let tensor: ExpressionNode | undefined;
+        if (node.nodeType === ParseNodeType.MemberAccess && node.d.member.d.value === 'shape') {
+            tensor = node.d.leftExpr;
+        } else if (
+            node.nodeType === ParseNodeType.Call &&
+            node.d.args.length === 0 &&
+            node.d.leftExpr.nodeType === ParseNodeType.MemberAccess &&
+            node.d.leftExpr.d.member.d.value === 'size'
+        ) {
+            tensor = node.d.leftExpr.d.leftExpr;
+        }
+        if (tensor && this.isTensor(tensor)) {
+            return this.shapeOf(tensor)?.dims;
+        }
+        // A variable or a call with a Size that remembers its dims: `s = x.shape`, `sizes(x)`.
+        if (isBeingWorkedOut) {
+            return undefined;
+        }
+        const type = this.context.getType(node);
+        return isClassInstance(type) && isTorchSize(type) && type.priv.tensorShape !== undefined
+            ? parseShape(type.priv.tensorShape)?.dims
+            : undefined;
+    }
+
+    // Size arguments given one by one or as one value: view(B, T, -1), view((B, T, -1)),
+    // view(x.shape), view(*x.shape[:2], -1).
+    sizeArgs(args: Args): SizeItem[] {
+        if (args.positional.length === 1 && !args.unpacked) {
+            return this.sizesOf(args.positional[0]) ?? args.positional;
         }
         if (args.positional.length === 0) {
             const size = args.keywords.get('size') ?? args.keywords.get('shape');
-            if (size && isSizeDisplay(size)) {
-                return size.d.items;
-            }
+            return (size && this.sizesOf(size)) ?? [];
         }
-        return args.positional;
+        // A star on sizes that aren't known leaves its tuple, which is no size: no shape.
+        return args.positional.flatMap((arg): SizeItem[] =>
+            args.unpacked?.has(arg) ? this.sizesOf(arg) ?? [arg] : [arg]
+        );
     }
 
     // Dims from size arguments: all must be sizes (ints), or there's no shape.
-    sizeDims(sizes: ExpressionNode[]): Shape | undefined {
+    sizeDims(sizes: SizeItem[]): Shape | undefined {
         const dims = sizes.map((size) => this.sizeText(size));
         return dims.every((dim) => dim !== undefined) ? { dims: dims as string[], sep: undefined } : undefined;
     }
@@ -1387,13 +1481,14 @@ class ShapeInference {
             case 'unflatten': {
                 // [B, T, Dh].unflatten(-1, (-1, 2)) is [B, T, Dh/2, 2]: one dim split into the sizes given.
                 const axis = normalizeAxis(this.intOf(getArg(args, 0, 'dim')) ?? NaN, rank);
-                const sizes = getArg(args, 1, 'sizes');
-                if (axis === undefined || !sizes || !isSizeDisplay(sizes) || sizes.d.items.length === 0) {
+                const sizesArg = getArg(args, 1, 'sizes');
+                const sizes = sizesArg && this.sizesOf(sizesArg);
+                if (axis === undefined || !sizes || sizes.length === 0) {
                     return undefined;
                 }
-                const texts = sizes.d.items.map((size) => (this.intOf(size) === -1 ? undefined : this.sizeText(size)));
+                const texts = sizes.map((size) => (this.intOf(size) === -1 ? undefined : this.sizeText(size)));
                 const inferred = texts.filter((text) => text === undefined).length;
-                if (inferred > 1 || texts.some((text, i) => text === undefined && this.intOf(sizes.d.items[i]) !== -1)) {
+                if (inferred > 1 || texts.some((text, i) => text === undefined && this.intOf(sizes[i]) !== -1)) {
                     return undefined;
                 }
                 const given = texts.filter((text): text is string => !!text);
@@ -1518,7 +1613,7 @@ class ShapeInference {
             case 'new_full': {
                 // x.new_empty(C, n * T, E), x.new_zeros((B, T)), x.new_full((B, T), 0.0): the sizes given.
                 const size = name === 'new_full' ? getArg(args, 0, 'size') : undefined;
-                const sizes = name === 'new_full' ? (size && isSizeDisplay(size) ? size.d.items : []) : this.sizeArgs(args);
+                const sizes = name === 'new_full' ? ((size && this.sizesOf(size)) ?? []) : this.sizeArgs(args);
                 return sizes.length > 0 ? this.sizeDims(sizes) : undefined;
             }
         }
@@ -1946,13 +2041,15 @@ function creationShape(name: string, args: Args, inference: ShapeInference): Sha
         case 'full': {
             // full(size, fill_value)
             const size = getArg(args, 0, 'size');
-            return size && isSizeDisplay(size) ? inference.sizeDims(size.d.items) : undefined;
+            const sizes = size && inference.sizesOf(size);
+            return sizes ? inference.sizeDims(sizes) : undefined;
         }
 
         case 'randint': {
             // randint(high, size) or randint(low, high, size): only the size counts.
             const size = args.keywords.get('size') ?? args.positional[args.positional.length - 1];
-            return size && isSizeDisplay(size) ? inference.sizeDims(size.d.items) : undefined;
+            const sizes = size && inference.sizesOf(size);
+            return sizes ? inference.sizeDims(sizes) : undefined;
         }
 
         case 'randperm': {
@@ -2246,6 +2343,22 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
     const fieldSized = withFieldDimSizes(node, resultType, context);
     if (fieldSized) {
         return fieldSized;
+    }
+    // x.shape, x.size(), x.shape[:2], x.shape[:-1] + (V,): a Size that remembers its dims.
+    if (
+        isClassInstance(resultType) &&
+        isTorchSize(resultType) &&
+        [ParseNodeType.MemberAccess, ParseNodeType.Call, ParseNodeType.Index, ParseNodeType.BinaryOperation].includes(
+            node.nodeType
+        )
+    ) {
+        const inference = new ShapeInference(context);
+        const sizes = inference.sizesOf(node, /* isBeingWorkedOut */ true);
+        const shape = sizes && inference.sizeDims(sizes);
+        const text = shape && formatShape(shape);
+        if (text !== undefined) {
+            return ClassType.cloneForTensorShape(resultType, text);
+        }
     }
     const joined = joinListShapes(node, resultType, context);
     if (joined) {
@@ -3069,6 +3182,16 @@ function dimLetters(node: ParseNode): Map<string, string> {
     return letters;
 }
 
+// Whether a name is in the dims legend where the node is. Without a legend every name counts as
+// listed, since none is known to matter less.
+function listedDims(node: ParseNode): (name: string) => boolean {
+    const moduleNode = getModuleNode(node) as ModuleNode | undefined;
+    const names = new Set(
+        (moduleNode ? getDimLegend(moduleNode) : []).flatMap((entry) => (entry.name ? [entry.letter, entry.name] : [entry.letter]))
+    );
+    return (name) => names.size === 0 || names.has(name);
+}
+
 // The legend's letters defined as sizes of other letters: hs -> E/nh.
 function derivedDims(node: ParseNode): Map<string, string> {
     const moduleNode = getModuleNode(node) as ModuleNode | undefined;
@@ -3552,13 +3675,18 @@ const callBindings = new WeakMap<CallNode, string[]>();
 // called with a str: T), so they can be any size: the shape checks don't hold a number against them.
 const callFreeNames = new WeakMap<CallNode, Set<string>>();
 
+// The names of a call's result that its arguments give a number for (B = 2, SIZE = 32), kept in
+// the result or not: the shape checks take a written name and its number as the same.
+const callNumbers = new WeakMap<ExpressionNode, Map<string, string>>();
+
 export function getCallBindings(node: CallNode): string[] | undefined {
     return callBindings.get(node);
 }
 
-// Names beat numbers: a size that's a name (B, ≤batch, T+1) replaces the callee's name in the
-// result, since it means more where the call is; a number (2) or `_` doesn't: the result keeps
-// the callee's name, and the call line shows what it was bound to.
+// What's passed wins: a size that's a name (B, ≤batch, T+1) replaces the callee's name in the
+// result, since it means more where the call is, and so does a number (32 for SIZE). But a number
+// doesn't replace a name of the dims legend (listedDims), which says more than 2, nor `_` any
+// name: the result keeps it, and the call line shows what it was bound to.
 function isNamedSize(size: string): boolean {
     return /[A-Za-z]/.test(size) && !hasUnknownDim(size);
 }
@@ -3587,6 +3715,7 @@ function alignDims(param: string[], arg: string[]): { pairs: [string, string][];
 function withCallSizes(node: CallNode, resultType: Type, context: ShapeInferenceContext): Type {
     callBindings.delete(node);
     callFreeNames.delete(node);
+    callNumbers.delete(node);
     const callee = context.getType(node.d.leftExpr);
     // A module's call runs its forward (gpt(tokens) binds forward's idx: long[B, T]).
     let calleeType: FunctionType | undefined = isFunction(callee) ? callee : undefined;
@@ -3666,6 +3795,12 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
     if (free.length > 0) {
         callFreeNames.set(node, new Set(free));
     }
+    // The signature decides: `model(x, t)` with x: [B, D] called with [B, D] and t: [B] with [1]
+    // makes B 1, so both `# [B, D]` and `# [1, D]` hold.
+    const numbers = [...sizes].filter(([name, size]) => used.has(name) && isNumberDim(size));
+    if (numbers.length > 0) {
+        callNumbers.set(node, new Map(numbers));
+    }
     const shown = [...sizes.entries()].filter(([name, size]) => used.has(name) && !hasUnknownDim(size));
     if (shown.length > 0) {
         // Like keyword arguments, the callee's name first: B=2, n=batch, ...=[B, T].
@@ -3674,9 +3809,10 @@ function withCallSizes(node: CallNode, resultType: Type, context: ShapeInference
             shown.map(([name, size]) => (name === '...' ? `...=[${restText}]` : `${name}=${size}`))
         );
     }
+    const isListed = listedDims(node);
     for (const [name, size] of [...sizes.entries()]) {
         // `...` is no name to keep: what it took always says more, also numbers.
-        if (name !== '...' && !isNamedSize(size)) {
+        if (name !== '...' && !isNamedSize(size) && (hasUnknownDim(size) || isListed(name))) {
             sizes.delete(name);
         }
     }
@@ -3711,7 +3847,7 @@ function shapeTextsOf(type: Type, depth = 0): string[] {
         }
         if (subtype.priv.tensorFields) {
             subtype.priv.tensorFields.forEach((field) => texts.push(...shapeTextsOf(field, depth + 1)));
-        } else if (ClassType.isShapedArray(subtype)) {
+        } else if (ClassType.isShapedArray(subtype) || isTorchSize(subtype)) {
             if (subtype.priv.tensorShape !== undefined) {
                 texts.push(subtype.priv.tensorShape);
             }
@@ -3740,7 +3876,7 @@ function withDimSizes(type: Type, sizes: Map<string, string>, depth = 0): Type {
             ]);
             return ClassType.cloneForTensorFields(subtype, new Map(fields));
         }
-        if (ClassType.isShapedArray(subtype)) {
+        if (ClassType.isShapedArray(subtype) || isTorchSize(subtype)) {
             if (subtype.priv.tensorShape === undefined) {
                 return subtype;
             }
@@ -3911,6 +4047,11 @@ function binaryShape(
     return rightShape ? inference.broadcastWith(rightShape, left) : undefined;
 }
 
+// Calls that take their sizes one by one, so also as `*x.shape`.
+const starSizeCalls = new Set([
+    'zeros', 'ones', 'empty', 'rand', 'randn', 'view', 'reshape', 'expand', 'new_empty', 'new_zeros', 'new_ones',
+]);
+
 // Methods that make a tensor of the sizes given, whatever the source's shape.
 const newSizeMethods = new Set(['new_empty', 'new_zeros', 'new_ones', 'new_full']);
 
@@ -3920,8 +4061,8 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
     // A method of a tensor: x.sum(-1).
     if (callee.nodeType === ParseNodeType.MemberAccess && inference.isTensor(callee.d.leftExpr)) {
         const shape = inference.shapeOf(callee.d.leftExpr);
-        const args = getArgs(node.d.args);
         const member = callee.d.member.d.value;
+        const args = getArgs(node.d.args, 0, starSizeCalls.has(member));
         if (!shape && args && (member === 'view' || member === 'reshape' || newSizeMethods.has(member))) {
             // All sizes given: the source's shape isn't needed (x.view(nwin, T)).
             return inference.method({ dims: [], sep: ', ' }, member, args);
@@ -3954,7 +4095,7 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
     if (!name) {
         return undefined;
     }
-    const args = getArgs(node.d.args);
+    const args = getArgs(node.d.args, 0, starSizeCalls.has(name));
     if (!args) {
         return undefined;
     }
@@ -4543,6 +4684,9 @@ interface CommentPair {
 
     // Names in the inferred shapes that a call left free (see callFreeNames).
     freeNames?: Set<string> | undefined;
+
+    // Names in the inferred shapes that a call gave a number for (see callNumbers).
+    numbers?: Map<string, string> | undefined;
 }
 
 function pairAgrees(pair: CommentPair | undefined): pair is CommentPair {
@@ -4620,7 +4764,8 @@ function assignmentPair(
     const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
     const right = node.d.rightExpr;
     const freeNames = right.nodeType === ParseNodeType.Call ? callFreeNames.get(right) : undefined;
-    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred, freeNames };
+    const numbers = callNumbers.get(right);
+    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred, freeNames, numbers };
 }
 
 // A return's trailing shape comment the fork works out anyway (`return self.lm_head(h)  # [B, T, V]`).
@@ -4658,7 +4803,7 @@ function returnPair(node: ReturnNode, getType: (node: ExpressionNode) => Type | 
         return undefined;
     }
     const written = comment.each ? inferred.map(() => comment.specs[0]) : comment.specs;
-    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred };
+    return { start: comment.commentStart, end: comment.commentEnd, comment, written, inferred, numbers: callNumbers.get(expr) };
 }
 
 // A written shape the inferred one makes redundant: the same dims (spaces or commas aside), and
@@ -4925,6 +5070,18 @@ function isNumberDim(dim: string): boolean {
 // The free names of the pair being checked (checkPair sets them around its checks).
 let checkFreeNames: Set<string> | undefined;
 
+// The numbers a call gave the pair's names, likewise.
+let checkNumbers: Map<string, string> | undefined;
+
+// The number a dim is with those: SIZE is 32, SIZE+1 is 33. Undefined when it has none.
+function numberOfDim(dim: string): string | undefined {
+    if (!checkNumbers || isNumberDim(dim) || hasUnknownDim(dim)) {
+        return undefined;
+    }
+    const size = substituteSizes(dim, checkNumbers);
+    return isNumberDim(size) ? size : undefined;
+}
+
 function dimNames(dim: string): string[] {
     return dim.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
 }
@@ -4954,6 +5111,16 @@ function dimStatus(written: string, inferred: string): ShapeDimStatus {
     const bound = atMostBound(written);
     if (bound !== undefined) {
         return sameDim(bound, inferred) ? 'confirmed' : 'unverified';
+    }
+    // `[B, 3, 32, 32]` on a call's [B, 3, SIZE, SIZE] whose argument made SIZE 32.
+    const number = isNumberDim(written) ? numberOfDim(inferred) : undefined;
+    if (number !== undefined) {
+        return sameDim(written, number) ? 'confirmed' : 'mismatch';
+    }
+    // And the name on the 32 it was replaced by: `[B, 3, SIZE, SIZE]` on [B, 3, 32, 32].
+    const writtenNumber = isNumberDim(inferred) ? numberOfDim(written) : undefined;
+    if (writtenNumber !== undefined && sameDim(writtenNumber, inferred)) {
+        return 'confirmed';
     }
     // A name may stand for a number (`torch.randn(2, 6)  # [B, T]`), but not for the 1 that
     // keepdim or unsqueeze leaves: `[B, T, D]` on a `[B, T, 1]` is a slip.
@@ -5024,7 +5191,11 @@ function checkTensor(written: { shape: string; dtype?: string | undefined }, inf
     const dims = writtenShape.dims.map((dim, index) => dimStatus(dim, inferredShape.dims[index]));
     const wrong = writtenShape.dims.findIndex((_, index) => dims[index] === 'mismatch');
     let dtype: ShapeDimStatus | undefined;
-    let detail = wrong >= 0 ? `${writtenShape.dims[wrong]} vs ${inferredShape.dims[wrong]}` : undefined;
+    let detail: string | undefined;
+    if (wrong >= 0) {
+        const number = isNumberDim(writtenShape.dims[wrong]) ? numberOfDim(inferredShape.dims[wrong]) : undefined;
+        detail = `${writtenShape.dims[wrong]} vs ${inferredShape.dims[wrong]}${number !== undefined ? `=${number}` : ''}`;
+    }
     if (written.dtype !== undefined) {
         const writtenDtype = ShapeComment.normalizeDtype(written.dtype);
         const inferredDtype = ShapeComment.normalizeDtype(inferred.dtype);
@@ -5149,12 +5320,14 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
     // The tensors as the comment writes them (an `each` spec once), each against every value it
     // describes: a dim confirmed by all, a mismatch if any disagrees.
     checkFreeNames = pair.freeNames;
+    checkNumbers = pair.numbers;
     const perValue = pair.written.map((spec, index) => {
         const out: TensorCheck[] = [];
         checkSpec(spec, inferredSpec(pair.inferred[index]), out);
         return out;
     });
     checkFreeNames = undefined;
+    checkNumbers = undefined;
     const textTensors: TensorCheck[] = [];
     if (pair.comment.each) {
         perValue[0]?.forEach((first, tensorIndex) => {
@@ -5369,6 +5542,7 @@ function argPair(node: ArgumentNode, getType: (node: ExpressionNode) => Type | u
         comment,
         written: comment.specs,
         inferred: [unshaped ? specTextOf(unshaped) : undefined],
+        numbers: callNumbers.get(node.d.valueExpr),
     };
 }
 

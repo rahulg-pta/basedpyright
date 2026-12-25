@@ -108,3 +108,21 @@ def head_sizes(D: int, H: int):
     off = torch.zeros(3, H * (D // H) + 1)  # [3, D]
     part = torch.zeros(3, D // H)  # [3, D]
     return whole, off, part
+
+
+def denoise(x: torch.Tensor, t: torch.Tensor):
+    # x: [B, 3, SIZE, SIZE]
+    # t: [B]
+    # out: [B, 3, SIZE, SIZE]
+    return x * t[:, None, None, None]
+
+
+# A number is held against the number the call gave the callee's name: SIZE is 32 here.
+def call_numbers(img: torch.Tensor, time: torch.Tensor):
+    # img: [B, 3, 32, 32]
+    # time: [1]
+    v = denoise(img, time)  # [B, 3, 32, 32]
+    wrong = denoise(img, time)  # [B, 3, 64, 64]
+    one = denoise(img, time)  # [1, 3, 32, 32]
+    four = denoise(img, time)  # [4, 3, 32, 32]
+    return denoise(img, time)  # [B, 3, 32, 32]

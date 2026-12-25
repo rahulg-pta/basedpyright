@@ -444,7 +444,9 @@ test('project dims ([tool.basedpyright.dims]) name sizes in every file; a docstr
         X: 'n_ctx',
     };
     const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/project_dims.py'], configOptions);
-    validateResults(analysisResults, 0);
+    // The one wrong size in call_sizes.
+    validateResults(analysisResults, 1);
+    assert.match(analysisResults[0].errors[0].message, /"\[B, 3, 64, 64\]" disagrees .* \[B, 3, 32, 32\] \(64 vs 32\)/);
 });
 
 test('tensor dtypes: bool and long tensors show it before the shape (Tensor bool[T, T])', () => {
@@ -535,6 +537,8 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '92: Shape comment "[3, D]" disagrees with the code: the fork works out [3, 3*(D/2)] (D vs 3*(D/2))',
         '108: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D+1] (D vs D+1)',
         '109: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D/H] (D vs D/H)',
+        '125: Shape comment "[B, 3, 64, 64]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (64 vs SIZE=32)',
+        '127: Shape comment "[4, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (4 vs B=1)',
     ]);
 
     // Without a shape style, no shapes and no checks.

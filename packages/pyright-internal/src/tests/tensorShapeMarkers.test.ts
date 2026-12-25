@@ -122,6 +122,12 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '107 confirmed [3, D] 3:c D:c',
         '108 mismatch [3, D] 3:c D:m',
         '109 mismatch [3, D] 3:c D:m',
+        '116 confirmed [B, 3, SIZE, SIZE] B:c 3:c SIZE:c SIZE:c',
+        '124 confirmed [B, 3, 32, 32] B:c 3:c 32:c 32:c', // the call made SIZE 32
+        '125 mismatch [B, 3, 64, 64] B:c 3:c 64:m 64:m',
+        '126 confirmed [1, 3, 32, 32] 1:c 3:c 32:c 32:c', // time: [B] is [1], so B is 1
+        '127 mismatch [4, 3, 32, 32] 4:m 3:c 32:c 32:c',
+        '128 confirmed [B, 3, 32, 32] B:c 3:c 32:c 32:c', // a return's comment
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays
