@@ -704,6 +704,21 @@ function sameDim(dim1: string, dim2: string): boolean {
     return dim1 === dim2 || comparableDim(dim1) === comparableDim(dim2);
 }
 
+// Whether a size is the dim divided by one thing: n/B and n/(B*C) of n, but not n/B*C or n/B+1,
+// which can be more than n.
+function isPartOf(size: string, dim: string): boolean {
+    const parts = splitTopLevel(size, (char) => char === '/');
+    if (parts.length !== 2 || hasUnknownDim(size)) {
+        return false;
+    }
+    const [whole, divisor] = parts;
+    return (
+        (/^[A-Za-z0-9_.*]+$/.test(whole) || isOneGroup(whole)) &&
+        (/^[A-Za-z0-9_.]+$/.test(divisor) || isOneGroup(divisor)) &&
+        sameDim(isOneGroup(whole) ? whole.slice(1, -1) : whole, dim)
+    );
+}
+
 function productDim(dims: string[]): string {
     if (dims.some(hasUnknownDim)) {
         return unknownDim;
@@ -1866,7 +1881,14 @@ class ShapeInference {
                 // x[: n // B * B] may drop leftover rows: ≤n.
                 const end = this.sizeText(endValue);
                 const mayRound = printExpression(endValue!).includes('//');
-                return end === undefined ? undefined : sameDim(end, dim) && !mayRound ? dim : atMost(end);
+                if (end === undefined) {
+                    return undefined;
+                }
+                // x[: n // B] of an n dim never runs past the end: exactly n/B.
+                if (isPartOf(end, dim)) {
+                    return end;
+                }
+                return sameDim(end, dim) && !mayRound ? dim : atMost(end);
             }
             // The length is end - start, worked out: x[i : i + n + 1] is ≤(n+1), x[i:n] is ≤(n-i).
             const start = this.sizeText(startValue);

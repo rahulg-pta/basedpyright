@@ -512,5 +512,10 @@ def divided_sizes(x: Tensor, n: int, B: int, H: int):
     reveal_type(torch.zeros(n // B, 3), expected_text="Tensor[n/B, 3]")
     reveal_type(torch.zeros(3, H * (n // H)), expected_text="Tensor[3, n]")
     reveal_type(x[: n // B * B], expected_text="Tensor[≤n, D]")
-    reveal_type(x[: n // B], expected_text="Tensor[≤(n/B), D]")
+    reveal_type(x[: n // B], expected_text="Tensor[n/B, D]")  # never past the end
+    reveal_type(x[: n // 2], expected_text="Tensor[n/2, D]")
+    reveal_type(x[: n // (B * H)], expected_text="Tensor[n/(B*H), D]")
+    reveal_type(x[: n // B * H], expected_text="Tensor[≤(n/B*H), D]")  # may be more than n
+    reveal_type(x[: n // B + 1], expected_text="Tensor[≤(n/B+1), D]")
+    reveal_type(x[: B // 2], expected_text="Tensor[≤(B/2), D]")
     reveal_type(x[:n], expected_text="Tensor[n, D]")
