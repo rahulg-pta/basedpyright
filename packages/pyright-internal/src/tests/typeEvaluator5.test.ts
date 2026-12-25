@@ -11,6 +11,7 @@
 import { ConfigOptions } from '../common/configOptions';
 import { pythonVersion3_11, pythonVersion3_12, pythonVersion3_13 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
+import { UriEx } from '../common/uri/uriUtils';
 import * as TestUtils from './testUtils';
 
 test('TypeParams1', () => {
@@ -326,7 +327,10 @@ test('Conditional1', () => {
 });
 
 test('TypePrinter1', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typePrinter1.py']);
+    // The module's full name is relative to the project root, whatever the environment's sys.path has.
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.projectRoot = UriEx.file(TestUtils.resolveSampleFilePath('.'));
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typePrinter1.py'], configOptions);
     TestUtils.validateResults(analysisResults, 0);
 });
 

@@ -741,11 +741,14 @@ function createServiceWithChainedSourceFiles(basePath: Uri, code: string, libFil
         fs.mkdirpSync(fileUri.getDirectory().getFilePath());
         fs.writeFileSync(fileUri, content);
     });
+    const configOptions = new ConfigOptions(basePath);
+    // Without it no shapes show: Linear, not Linear([..., 1]) -> [..., 2].
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
     const service = new AnalyzerService('test service', new ServiceProvider(), {
         console: new NullConsole(),
         hostFactory: () => new TestAccessHost(UriEx.file(vfs.MODULE_PATH), [libFolder, distlibFolder]),
         importResolverFactory: AnalyzerService.createImportResolver,
-        configOptions: new ConfigOptions(basePath),
+        configOptions,
         fileSystem: fs,
         shouldRunAnalysis: () => true,
     });

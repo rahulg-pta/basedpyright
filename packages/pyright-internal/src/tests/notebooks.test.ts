@@ -2,7 +2,8 @@ import { tExpect } from 'typed-jest-expect';
 import { ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
 import { Uri } from '../common/uri/uri';
-import { ErrorTrackingNullConsole, typeAnalyzeSampleFiles, validateResultsButBased } from './testUtils';
+import { UriEx } from '../common/uri/uriUtils';
+import { ErrorTrackingNullConsole, resolveSampleFilePath, typeAnalyzeSampleFiles, validateResultsButBased } from './testUtils';
 
 test('symbol from previous cell', () => {
     const analysisResults = typeAnalyzeSampleFiles(['notebook.ipynb']);
@@ -38,7 +39,10 @@ test('invalid notebook file', () => {
 });
 
 test('IPython.display.display automatically imported', () => {
-    const analysisResults = typeAnalyzeSampleFiles(['ipython_display_import/notebook.ipynb']);
+    // The sample's own IPython stub, also when the environment has a real one.
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('ipython_display_import'));
+    const analysisResults = typeAnalyzeSampleFiles(['ipython_display_import/notebook.ipynb'], configOptions);
     validateResultsButBased(analysisResults, {
         errors: [{ code: DiagnosticRule.reportUndefinedVariable, line: 4 }],
     });
