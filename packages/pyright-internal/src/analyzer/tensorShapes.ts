@@ -6064,7 +6064,7 @@ export interface ShapeCommentCheck {
 
     status: ShapeCheckStatus;
 
-    // One range per dim, per dtype and per bracket (whose status is its tensor's as a whole).
+    // One range per dim, per dtype (`np` or its `np.` has its own) and per bracket (whose status is its tensor's as a whole).
     // `inferred`: the dim or dtype the fork works out in its place, when the ranks agree.
     ranges: {
         start: number;
@@ -6177,6 +6177,9 @@ function dimStatus(written: string, inferred: string): ShapeDimStatus {
 // One written tensor's result: a status per dim, for its dtype, and for its brackets as a whole.
 interface TensorCheck {
     dims: ShapeDimStatus[];
+
+    // The `np` of a numpy array's comment: confirmed when the value is an array.
+    numpy?: ShapeDimStatus | undefined;
     dtype?: ShapeDimStatus | undefined;
     whole: ShapeDimStatus;
     detail?: string | undefined;
@@ -6189,6 +6192,7 @@ function checkTensor(written: TensorText, inferred: ShapeSpec | undefined | 'con
     const count = writtenShape?.dims.length ?? 0;
     const all = (status: ShapeDimStatus, detail?: string): TensorCheck => ({
         dims: Array(count).fill(status),
+        numpy: written.numpy ? status : undefined,
         dtype: written.dtype !== undefined ? status : undefined,
         whole: status,
         detail,
@@ -6236,7 +6240,8 @@ function checkTensor(written: TensorText, inferred: ShapeSpec | undefined | 'con
         : statuses.every((status) => status === 'confirmed')
         ? 'confirmed'
         : 'unverified';
-    return { dims, dtype, whole, detail, inferredDims: inferredShape.dims, inferredDtype: inferred.dtype };
+    const numpy = written.numpy ? 'confirmed' : undefined;
+    return { dims, numpy, dtype, whole, detail, inferredDims: inferredShape.dims, inferredDtype: inferred.dtype };
 }
 
 // The tensors of a written spec, left to right as the text writes them, each checked against the
@@ -6362,6 +6367,7 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
                 statuses.includes('mismatch') ? 'mismatch' : statuses.every((s) => s === 'confirmed') ? 'confirmed' : 'unverified';
             textTensors.push({
                 dims: first.dims.map((_, dimIndex) => merge(all.map((check) => check.dims[dimIndex]))),
+                numpy: first.numpy !== undefined ? merge(all.map((check) => check.numpy!)) : undefined,
                 dtype: first.dtype !== undefined ? merge(all.map((check) => check.dtype!)) : undefined,
                 whole: merge(all.map((check) => check.whole)),
                 detail: all.find((check) => check.detail)?.detail,
@@ -6381,7 +6387,12 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
         return undefined;
     }
 
-    const statuses = textTensors.flatMap((check) => [...check.dims, ...(check.dtype ? [check.dtype] : []), check.whole]);
+    const statuses = textTensors.flatMap((check) => [
+        ...check.dims,
+        ...(check.numpy ? [check.numpy] : []),
+        ...(check.dtype ? [check.dtype] : []),
+        check.whole,
+    ]);
     const status: ShapeCheckStatus = statuses.includes('mismatch')
         ? 'mismatch'
         : statuses.every((s) => s === 'confirmed')
@@ -6392,15 +6403,19 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
 
     // The ranges: each tensor's innermost brackets in the text, in order.
     const ranges: ShapeCommentCheck['ranges'] = [];
-    const groups = [...written.matchAll(/((?:[A-Za-z][A-Za-z0-9]*)?)\[([^\[\]]*)\]/g)];
+    const groups = [...written.matchAll(/((?:\bnp\b\.?)?)((?:[A-Za-z][A-Za-z0-9]*_?)?)\[([^\[\]]*)\]/g)];
     if (text !== undefined && groups.length === textTensors.length) {
         groups.forEach((group, index) => {
             const check = textTensors[index];
-            const open = shapeStart! + group.index! + group[1].length;
-            const dims = dimRanges(group[2]);
-            if (check.dtype && group[1]) {
+            const dtypeStart = shapeStart! + group.index! + group[1].length;
+            const open = dtypeStart + group[2].length;
+            const dims = dimRanges(group[3]);
+            if (check.numpy && group[1]) {
+                ranges.push({ start: dtypeStart - group[1].length, end: dtypeStart, status: check.numpy, kind: 'dtype' });
+            }
+            if (check.dtype && group[2]) {
                 ranges.push({
-                    start: shapeStart! + group.index!,
+                    start: dtypeStart,
                     end: open,
                     status: check.dtype,
                     kind: 'dtype',
@@ -6421,8 +6436,8 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
             const bracketStatus = check.whole;
             ranges.push({ start: open, end: open + 1, status: bracketStatus, kind: 'bracket' });
             ranges.push({
-                start: open + 1 + group[2].length,
-                end: open + 2 + group[2].length,
+                start: open + 1 + group[3].length,
+                end: open + 2 + group[3].length,
                 status: bracketStatus,
                 kind: 'bracket',
             });

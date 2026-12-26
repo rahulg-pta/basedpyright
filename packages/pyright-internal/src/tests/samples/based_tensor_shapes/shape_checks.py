@@ -153,5 +153,6 @@ def says_np(x: torch.Tensor):
     plain = np.zeros((3, 4))  # [3, 4]
     tensor = x * 2  # np[B, T]
     slip = np.zeros((3, 4))  # np.uint8[3, 4]
+    named = np.zeros((3, 4))  # np[n, 4]
     asked = np.zeros((3, 4))  # [?]
-    return a, b, plain, tensor, slip, asked
+    return a, b, plain, tensor, slip, named, asked
