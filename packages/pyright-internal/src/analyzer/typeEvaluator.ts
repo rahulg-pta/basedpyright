@@ -424,6 +424,7 @@ import {
     ShapeCommentOptions,
     recordUnshapedArgType,
     getIteratedTensorShape,
+    getNumpyIteratedType,
     getParamShapeFromDocstring,
     applySpec,
     typeForSpec,
@@ -1434,6 +1435,21 @@ export function createTypeEvaluator(
         getType: (expr: ExpressionNode) => getTypeOfExpression(expr).type,
         getTorchModuleForward: (expr: ExpressionNode, classType: ClassType) =>
             getTorchModuleForward(expr, classType, /* recursionCount */ 0),
+        getIntType: () =>
+            prefetched?.intClass && isInstantiableClass(prefetched.intClass)
+                ? ClassType.cloneAsInstance(prefetched.intClass)
+                : undefined,
+        getOrderedComparisonType: (left: ExpressionNode, right: ExpressionNode) =>
+            useSpeculativeMode(
+                left,
+                () =>
+                    getTypeOfMagicMethodCall(
+                        getTypeOfExpression(left).type,
+                        '__gt__',
+                        [getTypeOfExpression(right)],
+                        left
+                    )?.type
+            ),
     };
 
     function getTypeOfExpressionCore(
@@ -3630,6 +3646,12 @@ export function createTypeEvaluator(
                 };
             }
             return plain;
+        }
+
+        // A numpy array with a shape iterates over its first dim too: [n, T] gives arrays of [T].
+        const numpyIteratedType = isAsync ? undefined : getNumpyIteratedType(typeResult.type);
+        if (numpyIteratedType) {
+            return { type: numpyIteratedType, isIncomplete };
         }
 
         // An nn.ModuleList that remembers its module type iterates as that type.

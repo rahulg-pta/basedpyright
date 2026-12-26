@@ -303,7 +303,14 @@ function printTypeInternal(
 
     // If this is a type alias, see if we should use its name rather than
     // the type it represents.
-    const aliasInfo = type.props?.typeAliasInfo;
+    // A numpy array with a shape prints it, not the alias its type came by (np.zeros returns
+    // numpy's own `_Array[...]`, others NDArray[...]): ndarray float64[n, T].
+    const printsShape =
+        !!shapeSeparatorOf(printTypeFlags) &&
+        isClassInstance(type) &&
+        type.priv.tensorShape !== undefined &&
+        ClassType.isNumpyArray(type);
+    const aliasInfo = printsShape ? undefined : type.props?.typeAliasInfo;
     if (aliasInfo) {
         let expandTypeAlias = true;
         if ((printTypeFlags & PrintTypeFlags.ExpandTypeAlias) === 0) {

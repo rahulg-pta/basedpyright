@@ -469,6 +469,15 @@ test('numpy arrays take shapes: reshape, astype, comments, torch.from_numpy', ()
     validateResults(analysisResults, 0);
 });
 
+test("numpy's functions: arrays from sizes, np.f(a), rng.f(size), numpy's own axis rules, rows of an array", () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/numpy_functions.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm, several tensor indices, diagonal, exact division (Dh/2), chunk, unflatten, outer', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
@@ -539,6 +548,8 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '109: Shape comment "[3, D]" disagrees with the code: the fork works out [3, D/H] (D vs D/H)',
         '125: Shape comment "[B, 3, 64, 64]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (64 vs SIZE=32)',
         '127: Shape comment "[4, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (4 vs B=1)',
+        '141: Shape comment "[4, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (4 vs B=1)',
+        '142: Shape comment "[1, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, 32, 32] (1 vs B)',
     ]);
 
     // Without a shape style, no shapes and no checks.

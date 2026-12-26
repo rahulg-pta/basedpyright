@@ -4071,7 +4071,7 @@ export class Binder extends ParseTreeWalker {
 
     // The chained module-level lookup is installed only on Module scope. This ensures it is
     // consulted exactly once during recursive lookup — after the module's own symbol table
-    // but before ascending to builtins — when `useChainedModuleLevelScopes` is set by a nested
+    // and the cells above, but before ascending to builtins — when `useChainedModuleLevelScopes` is set by a nested
     // evaluation context (function body, lambda, class header, or comprehension inside a
     // function). Non-module scopes pass `undefined` so they never trigger a redundant search.
     private _createCellChainModuleLevelLookup(): ScopeChainedModuleLevelLookup | undefined {

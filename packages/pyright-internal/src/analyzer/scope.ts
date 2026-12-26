@@ -229,6 +229,23 @@ export class Scope {
         }
 
         if (options?.useChainedModuleLevelScopes && this.chainedModuleLevelScopeLookup) {
+            // A notebook runs from top to bottom, so the cells above are searched before
+            // the ones below: a later cell that assigns the same name again must not change
+            // what this cell's functions see. The cells below are only for names that no
+            // cell above has, and still come before the builtins.
+            if (parentScope?.type === ScopeType.Module) {
+                const earlierResult = parentScope.lookUpSymbolRecursive(name, {
+                    isOutsideCallerModule: !!options.isOutsideCallerModule || this.type === ScopeType.Module,
+                    isBeyondExecutionScope: isNextScopeBeyondExecutionScope,
+                    usesNonlocalBinding: notLocalBinding === NameBindingType.Nonlocal || !!options.usesNonlocalBinding,
+                    usesGlobalBinding: notLocalBinding === NameBindingType.Global || !!options.usesGlobalBinding,
+                });
+
+                if (earlierResult?.scope.type === ScopeType.Module) {
+                    return earlierResult;
+                }
+            }
+
             const fallbackResult = this.chainedModuleLevelScopeLookup(name, {
                 isOutsideCallerModule: !!options?.isOutsideCallerModule,
                 isBeyondExecutionScope: isNextScopeBeyondExecutionScope,

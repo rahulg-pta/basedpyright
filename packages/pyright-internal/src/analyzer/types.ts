@@ -910,6 +910,10 @@ export interface ClassDetailsPriv {
     // shapes read with them, cache.logits is [≤batch, T, V].
     tensorDimSizes?: Map<string, string> | undefined;
 
+    // A tensor's or array's dims that keep a name although a call gave them a number: cut(x1) of
+    // one picture is [B, 64, 48] with B = 1. Only the shape checks read it.
+    tensorDimNumbers?: Map<string, string> | undefined;
+
     // What torch's x.topk(5), x.max(-1), x.sort() and the like return (a torch.return_types tuple
     // of two tensors): each field's tensor with its shape, in order (values, indices). Unpacking,
     // indexing and reading a field give these. Part of the type's identity, like the shape.
@@ -1264,6 +1268,12 @@ export namespace ClassType {
     export function cloneForTensorDimSizes(classType: ClassType, sizes: Map<string, string>): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.tensorDimSizes = sizes;
+        return newClassType;
+    }
+
+    export function cloneForTensorDimNumbers(classType: ClassType, numbers: Map<string, string>): ClassType {
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.tensorDimNumbers = numbers;
         return newClassType;
     }
 

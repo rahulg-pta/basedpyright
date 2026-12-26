@@ -126,3 +126,18 @@ def call_numbers(img: torch.Tensor, time: torch.Tensor):
     one = denoise(img, time)  # [1, 3, 32, 32]
     four = denoise(img, time)  # [4, 3, 32, 32]
     return denoise(img, time)  # [B, 3, 32, 32]
+
+
+# The number goes with the tensor: through a nested call, a variable, an operator, an index.
+def carried_numbers(img: torch.Tensor, time: torch.Tensor):
+    # img: [B, 3, 32, 32]
+    # time: [1]
+    nested = denoise(denoise(img, time), time)  # [1, 3, 32, 32]
+    y = denoise(img, time)
+    added = y + 1  # [1, 3, 32, 32]
+    row = y[:, 0]  # [1, 32, 32]
+    joined = torch.cat([y, y], dim=1)  # [1, 6, 32, 32]
+    named = y + 1  # [B, 3, SIZE, SIZE]
+    four = y + 1  # [4, 3, 32, 32]
+    slip = img + 1  # [1, 3, 32, 32]
+    return nested, added, row, joined, named, four, slip

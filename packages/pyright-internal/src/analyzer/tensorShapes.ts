@@ -35,6 +35,7 @@ import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { getDocString, getModuleNode, printExpression } from './parseTreeUtils';
 import { getChildNodes } from './parseTreeWalker';
 import {
+    AnyType,
     ClassType,
     FunctionType,
     OverloadedType,
@@ -44,6 +45,7 @@ import {
     isClass,
     isClassInstance,
     isFunction,
+    isModule,
     isOverloaded,
     isUnion,
 } from './types';
@@ -890,6 +892,12 @@ export interface ShapeInferenceContext {
 
     // The bound forward a module instance's call runs, if its class defines its own.
     getTorchModuleForward?(node: ExpressionNode, classType: ClassType): Type | undefined;
+
+    // An instance of int, for the sizes in a numpy array's `a.shape`.
+    getIntType?(): Type | undefined;
+
+    // What `left > right` gives, for numpy's `==` (see numpyResultType).
+    getOrderedComparisonType?(left: ExpressionNode, right: ExpressionNode): Type | undefined;
 }
 
 interface Args {
@@ -898,6 +906,9 @@ interface Args {
 
     // Positional ones written with a star (`randn(*x.shape)`), when getArgs is asked to take them.
     unpacked?: Set<ExpressionNode> | undefined;
+
+    // The axis to join along when the function's name says it: np.vstack, np.hstack.
+    joinAxis?: number;
 }
 
 function getArgs(args: ArgumentNode[], skip = 0, takeUnpacked = false): Args | undefined {
@@ -1111,8 +1122,22 @@ class ShapeInference {
     isNumber(node: ExpressionNode): boolean {
         const type = this.context.getType(node);
         return (
-            isClassInstance(type) && ['int', 'float', 'bool', 'complex'].some((name) => ClassType.isBuiltIn(type, name))
+            isClassInstance(type) &&
+            (['int', 'float', 'bool', 'complex'].some((name) => ClassType.isBuiltIn(type, name)) ||
+                isNumpyScalar(type, 'generic'))
         );
+    }
+
+    // An int index: a Python int or a numpy one (what np.argmax(x) gives).
+    isInt(node: ExpressionNode): boolean {
+        const type = this.context.getType(node);
+        return isClassInstance(type) && (ClassType.isBuiltIn(type, 'int') || isNumpyScalar(type, 'integer'));
+    }
+
+    // The axis torch.cat, torch.stack and numpy's join along: NaN when it's given but not known.
+    joinAxis(args: Args): number {
+        const axis = getArg(args, 1, 'dim', 'axis');
+        return args.joinAxis ?? this.intOf(axis) ?? (axis ? NaN : 0);
     }
 
     intOf(node: SizeItem | undefined): number | undefined {
@@ -1625,7 +1650,9 @@ class ShapeInference {
         if (!other) {
             return undefined;
         }
-        if (this.isNumber(other)) {
+        const otherType = this.context.getType(other);
+        if (this.isNumber(other) || (isClassInstance(otherType) && ClassType.isBuiltIn(otherType, 'str'))) {
+            // A string too: names == 'left'.
             return shape;
         }
         const otherShape = this.shapeOf(other);
@@ -1649,9 +1676,78 @@ class ShapeInference {
         return { dims: [String(items.length), ...first.dims], sep: sep ?? (first.dims.length > 0 ? ' ' : undefined) };
     }
 
+    // What np.array(data) makes of its data: an array's own shape, a display of numbers, strings or
+    // arrays (`np.array([a, b])`), or a list, whose length isn't known (`_`).
+    dataShape(node: ExpressionNode): Shape | undefined {
+        if (node.nodeType === ParseNodeType.List || node.nodeType === ParseNodeType.Tuple) {
+            const items = node.d.items;
+            const only = items.length === 1 ? items[0] : undefined;
+            if (only?.nodeType === ParseNodeType.Comprehension) {
+                return this.comprehensionShape(only);
+            }
+            if (items.length === 0) {
+                return { dims: ['0'], sep: undefined };
+            }
+            const inner = items.map((item) => this.dataShape(item));
+            const first = inner[0];
+            return first && inner.every((shape) => shape && sameShape(shape, first))
+                ? { dims: [String(items.length), ...first.dims], sep: first.sep }
+                : undefined;
+        }
+        return this.dataTypeShape(this.context.getType(node));
+    }
+
+    comprehensionShape(node: ComprehensionNode): Shape | undefined {
+        const element = isExpressionNode(node.d.expr) ? this.dataShape(node.d.expr) : undefined;
+        const clauses = node.d.forIfNodes;
+        const count =
+            clauses.length === 1 && clauses[0].nodeType === ParseNodeType.ComprehensionFor
+                ? this.iterationCount(clauses[0].d.iterableExpr)
+                : undefined;
+        return element && { dims: [count ?? unknownDim, ...element.dims], sep: element.sep };
+    }
+
+    dataTypeShape(type: Type, depth = 0): Shape | undefined {
+        if (depth > 8 || !isClassInstance(type)) {
+            return undefined;
+        }
+        if (ClassType.isShapedArray(type)) {
+            return this.shapeOfType(type);
+        }
+        if (
+            ['int', 'float', 'bool', 'complex', 'str'].some((name) => ClassType.isBuiltIn(type, name)) ||
+            isNumpyScalar(type, 'generic')
+        ) {
+            return { dims: [], sep: undefined };
+        }
+        if (isTupleClass(type) && type.priv.tupleTypeArgs?.length && !type.priv.tupleTypeArgs.some((arg) => arg.isUnbounded)) {
+            const inner = type.priv.tupleTypeArgs.map((arg) => this.dataTypeShape(arg.type, depth + 1));
+            const first = inner[0];
+            return first && inner.every((shape) => shape && sameShape(shape, first))
+                ? { dims: [String(inner.length), ...first.dims], sep: first.sep }
+                : undefined;
+        }
+        if (ClassType.isBuiltIn(type, 'list') && type.priv.typeArgs?.length === 1) {
+            const element = this.dataTypeShape(type.priv.typeArgs[0], depth + 1);
+            return element && { dims: [type.priv.torchModuleListLength ?? unknownDim, ...element.dims], sep: element.sep };
+        }
+        return undefined;
+    }
+
+    // How many dims the arrays being joined have.
+    joinedRank(seq: ExpressionNode | undefined): number | undefined {
+        const rank = seq && this.dataShape(seq)?.dims.length;
+        if (rank !== undefined) {
+            return rank - 1;
+        }
+        // Parts of different sizes: the first one's.
+        const first = seq && isSizeDisplay(seq) ? seq.d.items[0] : undefined;
+        return first && this.shapeOf(first)?.dims.length;
+    }
+
     // torch.cat / torch.stack of a list or tuple display of tensors.
     joinShapes(name: string, args: Args): Shape | undefined {
-        const seq = getArg(args, 0, 'tensors');
+        const seq = getArg(args, 0, 'tensors', 'arrays', 'tup');
         if (!seq) {
             return undefined;
         }
@@ -1671,7 +1767,7 @@ class ShapeInference {
         }
         const first = shapes.find((shape) => shape!.sep) ?? shapes[0]!;
         const rank = shapes[0]!.dims.length;
-        const axisValue = this.intOf(getArg(args, 1, 'dim', 'axis')) ?? (getArg(args, 1, 'dim', 'axis') ? NaN : 0);
+        const axisValue = this.joinAxis(args);
 
         if (name === 'stack') {
             const axis = normalizeAxis(axisValue, rank + 1);
@@ -1725,8 +1821,7 @@ class ShapeInference {
         if (shapes.some((shape) => !sameShape(shape!, first))) {
             return undefined;
         }
-        const axisArg = getArg(args, 1, 'dim', 'axis');
-        const axisValue = this.intOf(axisArg) ?? (axisArg ? NaN : 0);
+        const axisValue = this.joinAxis(args);
         if (name === 'stack') {
             const axis = normalizeAxis(axisValue, first.dims.length + 1);
             if (axis === undefined) {
@@ -1764,8 +1859,7 @@ class ShapeInference {
             return undefined;
         }
         const shape = this.shapeOf(element);
-        const axisArg = getArg(args, 1, 'dim', 'axis');
-        const axis = shape ? normalizeAxis(this.intOf(axisArg) ?? (axisArg ? NaN : 0), shape.dims.length) : undefined;
+        const axis = shape ? normalizeAxis(this.joinAxis(args), shape.dims.length) : undefined;
         if (!shape || axis === undefined) {
             return undefined;
         }
@@ -1789,7 +1883,7 @@ class ShapeInference {
         if (!shape) {
             return undefined;
         }
-        const axis = normalizeAxis(this.intOf(getArg(args, 1, 'dim', 'axis')) ?? (getArg(args, 1, 'dim', 'axis') ? NaN : 0), shape.dims.length + 1);
+        const axis = normalizeAxis(this.joinAxis(args), shape.dims.length + 1);
         if (axis === undefined) {
             return undefined;
         }
@@ -1841,7 +1935,7 @@ class ShapeInference {
             return undefined;
         }
 
-        if (items.some((item) => this.isTensor(item))) {
+        if (items.some((item) => this.isTensor(item) || item.nodeType === ParseNodeType.List)) {
             return this.advancedIndex(shape, items, consuming);
         }
 
@@ -1862,8 +1956,7 @@ class ShapeInference {
                 dims.push(dim);
                 position++;
             } else {
-                const type = this.context.getType(item);
-                if (!isClassInstance(type) || !ClassType.isBuiltIn(type, 'int')) {
+                if (!this.isInt(item)) {
                     return undefined;
                 }
                 position++;
@@ -1879,10 +1972,6 @@ class ShapeInference {
     // when a slice, ... or None sits between them, their dims go first instead
     // (x[0, :, q] of [A, B, C] with q [N] is [N, B]).
     advancedIndex(shape: Shape, items: ExpressionNode[], consuming: number): Shape | undefined {
-        const isInt = (item: ExpressionNode) => {
-            const type = this.context.getType(item);
-            return isClassInstance(type) && ClassType.isBuiltIn(type, 'int');
-        };
         const indexShapes: Shape[] = [];
         const advanced: number[] = [];
         for (const [i, item] of items.entries()) {
@@ -1893,8 +1982,18 @@ class ShapeInference {
                 }
                 indexShapes.push(this.isBoolArray(item) ? { dims: [unknownDim], sep: indexShape.sep } : indexShape);
                 advanced.push(i);
+            } else if (item.nodeType === ParseNodeType.List) {
+                // x[[0, 2]]: the rows listed (a list of bools would be a mask).
+                const listed = item.d.items.every((entry) => this.isInt(entry))
+                    ? this.literalDataShape(item, undefined)
+                    : undefined;
+                if (!listed) {
+                    return undefined;
+                }
+                indexShapes.push(listed);
+                advanced.push(i);
             } else if (item.nodeType !== ParseNodeType.Ellipsis && !this.isNone(item) && item.nodeType !== ParseNodeType.Slice) {
-                if (!isInt(item)) {
+                if (!this.isInt(item)) {
                     return undefined;
                 }
                 indexShapes.push({ dims: [], sep: undefined });
@@ -1940,6 +2039,10 @@ class ShapeInference {
     sliceDim(dim: string, slice: SliceNode): string | undefined {
         const { startValue, endValue, stepValue } = slice.d;
         const step = stepValue ? this.intOf(stepValue) : 1;
+        if (step === -1 && !startValue && !endValue) {
+            // a[::-1], numpy's reversal: every entry.
+            return dim;
+        }
         if (step === undefined || step < 1) {
             return undefined;
         }
@@ -2099,7 +2202,7 @@ function sameShape(shape1: Shape, shape2: Shape): boolean {
 
 // Methods that keep the tensor's shape (dtype, device and element-wise changes).
 const keepShapeMethods = new Set([
-    'astype',
+    'numpy',
     'abs',
     'acos',
     'asin',
@@ -2336,6 +2439,92 @@ const classLosses = new Set(['cross_entropy', 'nll_loss']);
 // operator or an attribute of a tensor. A call's result loses any shape it got some other way
 // (a generic function returns its argument's type, but not necessarily its shape).
 export function inferTensorShape(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
+    return withKnownNumbers(node, inferShapedType(node, resultType, context), context);
+}
+
+// The numbers behind the result's names go with it: this call's own (callNumbers), and those its
+// operands bring, so what(cut(x1)), y + 1 and y[:, 0] still know that B is 1. A name two
+// operands give different numbers for has none.
+function withKnownNumbers(node: ExpressionNode, type: Type, context: ShapeInferenceContext): Type {
+    const names = new Set(shapeTextsOf(type).flatMap((text) => text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []));
+    if (names.size === 0) {
+        return type;
+    }
+    const known = new Map<string, string>();
+    const conflicting = new Set<string>();
+    for (const operand of shapeOperands(node)) {
+        for (const [name, number] of dimNumbersOf(context.getType(operand))) {
+            if (names.has(name)) {
+                if (known.has(name) && known.get(name) !== number) {
+                    conflicting.add(name);
+                }
+                known.set(name, number);
+            }
+        }
+    }
+    conflicting.forEach((name) => known.delete(name));
+    callNumbers.get(node)?.forEach((number, name) => known.set(name, number));
+    if (known.size === 0) {
+        return type;
+    }
+    callNumbers.set(node, known);
+    return withDimNumbers(type, known);
+}
+
+function shapeOperands(node: ExpressionNode): ExpressionNode[] {
+    switch (node.nodeType) {
+        case ParseNodeType.Call: {
+            const callee = node.d.leftExpr;
+            const owner = callee.nodeType === ParseNodeType.MemberAccess ? [callee.d.leftExpr] : [];
+            // torch.cat([a, b]): the tensors listed.
+            const args = node.d.args.flatMap(({ d: { valueExpr } }) =>
+                isSizeDisplay(valueExpr) ? valueExpr.d.items : [valueExpr]
+            );
+            return [...owner, ...args.filter((arg) => arg.nodeType !== ParseNodeType.Comprehension)];
+        }
+        case ParseNodeType.BinaryOperation:
+        case ParseNodeType.AugmentedAssignment:
+            return [node.d.leftExpr, node.d.rightExpr];
+        case ParseNodeType.UnaryOperation:
+            return [node.d.expr];
+        case ParseNodeType.Index:
+        case ParseNodeType.MemberAccess:
+            return [node.d.leftExpr];
+    }
+    return [];
+}
+
+// The numbers a tensor's names stand for, also of the tensors in a tuple or list (torch.cat([a, b])).
+function dimNumbersOf(type: Type, depth = 0): [string, string][] {
+    if (depth > 4 || !isClassInstance(type)) {
+        return [];
+    }
+    if (ClassType.isShapedArray(type)) {
+        return [...(type.priv.tensorDimNumbers ?? [])];
+    }
+    const elements = type.priv.tupleTypeArgs?.map((arg) => arg.type) ?? type.priv.typeArgs ?? [];
+    return elements.flatMap((element) => dimNumbersOf(element, depth + 1));
+}
+
+function withDimNumbers(type: Type, numbers: Map<string, string>): Type {
+    return mapSubtypes(type, (subtype) => {
+        if (!isClassInstance(subtype)) {
+            return subtype;
+        }
+        if (ClassType.isShapedArray(subtype)) {
+            return subtype.priv.tensorShape === undefined ? subtype : ClassType.cloneForTensorDimNumbers(subtype, numbers);
+        }
+        if (isTupleClass(subtype) && subtype.priv.tupleTypeArgs && !subtype.priv.tensorFields) {
+            return specializeTupleClass(
+                subtype,
+                subtype.priv.tupleTypeArgs.map((arg) => ({ ...arg, type: withDimNumbers(arg.type, numbers) }))
+            );
+        }
+        return subtype;
+    });
+}
+
+function inferShapedType(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type {
     const field = tensorFieldOf(node, context);
     if (field) {
         return field;
@@ -2359,6 +2548,10 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
         if (text !== undefined) {
             return ClassType.cloneForTensorShape(resultType, text);
         }
+    }
+    const numpyType = numpyResultType(node, resultType, context);
+    if (numpyType) {
+        return numpyType;
     }
     const joined = joinListShapes(node, resultType, context);
     if (joined) {
@@ -2397,7 +2590,7 @@ export function inferTensorShape(node: ExpressionNode, resultType: Type, context
     if (isUnion(resultType)) {
         const arrays = resultType.priv.subtypes.filter((subtype) => isClassInstance(subtype) && ClassType.isShapedArray(subtype));
         if (arrays.length === 1 && resultType.priv.subtypes.every((subtype) => subtype === arrays[0] || isAnyOrUnknown(subtype))) {
-            const shaped = inferTensorShape(node, arrays[0], context);
+            const shaped = inferShapedType(node, arrays[0], context);
             return isClassInstance(shaped) && shaped.priv.tensorShape !== undefined ? shaped : resultType;
         }
     }
@@ -3660,7 +3853,13 @@ function returnsInferredTypeFor(node: CallNode, type: Type, context: ShapeInfere
         return false;
     }
     const declared = calleeType.shared.declaredReturnType;
-    return declared === undefined || !requiresSpecialization(declared);
+    if (declared === undefined || !requiresSpecialization(declared)) {
+        return true;
+    }
+    // A decorator that gives the function back as Callable[P, R] (@cache): R is already the
+    // decorated function's own return type, with its body's shapes, before this call.
+    const solved = calleeType.priv.specializedTypes?.returnType;
+    return !!solved && !requiresSpecialization(solved) && shapeTextsOf(solved).length > 0;
 }
 
 // A function's return shape in the call's terms: val_rows(B, T=T) returns long[n, T+1] in
@@ -4063,6 +4262,9 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
         const shape = inference.shapeOf(callee.d.leftExpr);
         const member = callee.d.member.d.value;
         const args = getArgs(node.d.args, 0, starSizeCalls.has(member));
+        if (inference.isNumpyArray(callee.d.leftExpr)) {
+            return args && numpyMethodShape(shape, member, args, inference);
+        }
         if (!shape && args && (member === 'view' || member === 'reshape' || newSizeMethods.has(member))) {
             // All sizes given: the source's shape isn't needed (x.view(nwin, T)).
             return inference.method({ dims: [], sep: ', ' }, member, args);
@@ -4088,6 +4290,11 @@ function callShape(node: CallNode, inference: ShapeInference): Shape | undefined
         const pattern = inference.strOf(args.positional[args.positional.length - 1]);
         const shapes = args.positional.slice(0, -1).map((tensor) => inference.shapeOf(tensor));
         return pattern !== undefined ? einsumShape(shapes, pattern) : undefined;
+    }
+
+    const numpyCallee = getNumpyCallee(node, inference);
+    if (numpyCallee) {
+        return numpyCallShape(node, numpyCallee, inference);
     }
 
     // A torch function: torch.exp(x), F.softmax(x, -1), torch.cat([...]).
@@ -4439,6 +4646,731 @@ function getTorchFunctionName(node: CallNode, inference: ShapeInference): string
         return undefined;
     }
     return fullName.slice(fullName.lastIndexOf('.') + 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// numpy. Its functions and methods have torch's names but not always torch's rules: transpose
+// takes a whole order, cumsum and repeat flatten without an axis, sizes come as one argument
+// (np.zeros((n, T)), rng.normal(size=(n, T))). So they have their own tables here, and share
+// only what works the same.
+
+// A numpy scalar of this kind: 'generic' (any), 'integer'.
+function isNumpyScalar(type: ClassType, kind: 'generic' | 'integer'): boolean {
+    const names = kind === 'generic' ? ['numpy.generic'] : ['numpy.integer', 'numpy.signedinteger', 'numpy.unsignedinteger'];
+    return type.shared.mro.some((mroClass) => isClass(mroClass) && names.includes(mroClass.shared.fullName));
+}
+
+interface NumpyCallee {
+    module: 'numpy' | 'linalg' | 'random';
+    name: string;
+}
+
+// np.zeros, np.linalg.norm, np.random.randn, rng.normal. Many aren't functions in numpy's stubs
+// (np.exp is a ufunc object, np.zeros a protocol's instance), so the module they're read from counts.
+function getNumpyCallee(node: CallNode, inference: ShapeInference): NumpyCallee | undefined {
+    const callee = node.d.leftExpr;
+    if (callee.nodeType === ParseNodeType.MemberAccess) {
+        const name = callee.d.member.d.value;
+        const owner = inference.context.getType(callee.d.leftExpr);
+        if (isModule(owner)) {
+            const module = owner.priv.moduleName;
+            if (module === 'numpy') {
+                return { module: 'numpy', name };
+            }
+            if (module === 'numpy.linalg') {
+                return { module: 'linalg', name };
+            }
+            return module === 'numpy.random' ? { module: 'random', name } : undefined;
+        }
+        if (isClassInstance(owner) && owner.shared.fullName.startsWith('numpy.random.')) {
+            return ['Generator', 'RandomState'].includes(owner.shared.name) ? { module: 'random', name } : undefined;
+        }
+        return undefined;
+    }
+    if (callee.nodeType !== ParseNodeType.Name) {
+        return undefined;
+    }
+    // from numpy import zeros, exp
+    const type = inference.context.getType(callee);
+    const fullName = isClassInstance(type) ? type.shared.fullName : getCalleeFullName(node, inference);
+    if (!fullName?.startsWith('numpy.') || (isClassInstance(type) && ClassType.isNumpyArray(type))) {
+        return undefined;
+    }
+    const module = fullName.startsWith('numpy.linalg.')
+        ? 'linalg'
+        : fullName.startsWith('numpy.random.')
+        ? 'random'
+        : 'numpy';
+    return { module, name: isClassInstance(type) ? callee.d.value : fullName.slice(fullName.lastIndexOf('.') + 1) };
+}
+
+// Element by element, on one array.
+const numpyKeepShape = new Set([
+    'abs', 'absolute', 'angle', 'arccos', 'arccosh', 'arcsin', 'arcsinh', 'arctan', 'arctanh', 'acos', 'acosh', 'asin',
+    'asinh', 'atan', 'atanh', 'around', 'astype', 'bitwise_not', 'bitwise_invert', 'byteswap', 'cbrt', 'ceil', 'clip',
+    'conj', 'conjugate', 'copy', 'cos', 'cosh', 'deg2rad', 'degrees', 'exp', 'exp2', 'expm1', 'fabs', 'fix', 'flip',
+    'fliplr', 'flipud', 'floor', 'imag', 'invert', 'isfinite', 'isinf', 'isnan', 'isneginf', 'isposinf', 'isreal', 'log',
+    'log10', 'log1p', 'log2', 'logical_not', 'nan_to_num', 'negative', 'positive', 'rad2deg', 'radians', 'real',
+    'reciprocal', 'rint', 'roll', 'round', 'sign', 'signbit', 'sin', 'sinc', 'sinh', 'sqrt', 'square', 'tan', 'tanh',
+    'tril', 'triu', 'trunc', 'ascontiguousarray', 'asfortranarray', 'isin', 'digitize', 'interp',
+]);
+
+// Element by element, on two arrays or numbers that broadcast.
+const numpyBroadcast = new Set([
+    'add', 'arctan2', 'atan2', 'bitwise_and', 'bitwise_or', 'bitwise_xor', 'copysign', 'divide', 'equal', 'float_power',
+    'floor_divide', 'fmax', 'fmin', 'fmod', 'greater', 'greater_equal', 'heaviside', 'hypot', 'isclose', 'left_shift',
+    'less', 'less_equal', 'logaddexp', 'logaddexp2', 'logical_and', 'logical_or', 'logical_xor', 'maximum', 'minimum',
+    'mod', 'multiply', 'nextafter', 'not_equal', 'pow', 'power', 'remainder', 'right_shift', 'subtract', 'true_divide',
+]);
+
+// Reductions along axis, over everything without one.
+const numpyReduce = new Set([
+    'all', 'amax', 'amin', 'any', 'argmax', 'argmin', 'average', 'count_nonzero', 'max', 'mean', 'median', 'min',
+    'nanargmax', 'nanargmin', 'nanmax', 'nanmean', 'nanmedian', 'nanmin', 'nanprod', 'nanstd', 'nansum', 'nanvar', 'prod',
+    'ptp', 'std', 'sum', 'var',
+]);
+
+// Where `size` comes among the positional arguments of a random function.
+const numpyRandomSizeIndex: Record<string, number | undefined> = {
+    random: 0, random_sample: 0, ranf: 0, sample: 0, standard_normal: 0, standard_cauchy: 0, standard_exponential: 0,
+    choice: 1, exponential: 1, poisson: 1, geometric: 1, rayleigh: 1, chisquare: 1, weibull: 1, pareto: 1, power: 1,
+    standard_gamma: 1, standard_t: 1,
+    normal: 2, uniform: 2, integers: 2, randint: 2, binomial: 2, beta: 2, gamma: 2, lognormal: 2, laplace: 2, gumbel: 2,
+    logistic: 2, vonmises: 2, wald: 2, f: 2, negative_binomial: 2,
+    triangular: 3, hypergeometric: 3,
+};
+
+// numpy's one size argument: an int or several, np.zeros(n) and np.zeros((n, T)).
+function numpySizeShape(size: ExpressionNode | undefined, inference: ShapeInference): Shape | undefined {
+    if (!size || inference.isNone(size)) {
+        return undefined;
+    }
+    return inference.sizeDims(inference.sizesOf(size) ?? [size]);
+}
+
+function flattened(shape: Shape): Shape {
+    return { dims: [multiplyDims(shape.dims)], sep: shape.sep };
+}
+
+// The arguments after the first, for np.f(a, ...) read as a.f(...).
+function numpyRestArgs(args: Args, first: ExpressionNode): Args {
+    return { ...args, positional: first === args.positional[0] ? args.positional.slice(1) : args.positional };
+}
+
+// a.method(...), or np.method(a, ...). `known`: undefined when the array's shape isn't.
+function numpyMethodShape(
+    known: Shape | undefined,
+    name: string,
+    args: Args,
+    inference: ShapeInference
+): Shape | undefined {
+    if (name === 'reshape') {
+        // All sizes given: the array's own shape isn't needed.
+        return inference.method(known ?? { dims: [], sep: ', ' }, name, args);
+    }
+    if (!known) {
+        return undefined;
+    }
+    const shape = known;
+    const rank = shape.dims.length;
+    const axisAt = (index: number, size = rank): number | undefined => {
+        const axis = inference.intOf(getArg(args, index, 'axis'));
+        return axis === undefined ? undefined : normalizeAxis(axis, size);
+    };
+    const hasAxis = (index: number) => {
+        const axis = getArg(args, index, 'axis');
+        return !!axis && !inference.isNone(axis);
+    };
+
+    if (numpyKeepShape.has(name)) {
+        return shape;
+    }
+    if (numpyReduce.has(name)) {
+        // The third positional on is `out` or `keepdims`, by function: not told apart.
+        return args.positional.length > 2
+            ? undefined
+            : inference.reduce(shape, getArg(args, 0, 'axis'), inference.boolOf(args.keywords.get('keepdims'), false));
+    }
+
+    switch (name) {
+        case 'flatten':
+        case 'ravel':
+            return flattened(shape);
+
+        case 'cumsum':
+        case 'cumprod':
+        case 'nancumsum':
+        case 'nancumprod':
+            return hasAxis(0) ? shape : flattened(shape);
+
+        case 'sort':
+        case 'argsort':
+        case 'partition':
+        case 'argpartition': {
+            // The last axis by default; axis=None flattens.
+            const axis = getArg(args, name.endsWith('sort') ? 0 : 1, 'axis');
+            return axis && inference.isNone(axis) ? flattened(shape) : shape;
+        }
+
+        case 'transpose':
+        case 'permute_dims': {
+            // a.transpose() reverses; a.transpose(2, 0, 1), a.transpose((2, 0, 1)) give the order.
+            const axes = args.keywords.get('axes');
+            const order = axes ? [axes] : args.positional;
+            if (order.length === 0 || (order.length === 1 && inference.isNone(order[0]))) {
+                return { dims: [...shape.dims].reverse(), sep: shape.sep };
+            }
+            return inference.method(shape, 'permute', { positional: order, keywords: new Map() });
+        }
+
+        case 'matrix_transpose':
+        case 'swapaxes': {
+            const a = name === 'swapaxes' ? inference.intOf(getArg(args, 0, 'axis1')) : -1;
+            const b = name === 'swapaxes' ? inference.intOf(getArg(args, 1, 'axis2')) : -2;
+            const from = normalizeAxis(a ?? NaN, rank);
+            const to = normalizeAxis(b ?? NaN, rank);
+            if (from === undefined || to === undefined) {
+                return undefined;
+            }
+            const dims = [...shape.dims];
+            [dims[from], dims[to]] = [dims[to], dims[from]];
+            return { dims, sep: shape.sep };
+        }
+
+        case 'moveaxis': {
+            const from = normalizeAxis(inference.intOf(getArg(args, 0, 'source')) ?? NaN, rank);
+            const to = normalizeAxis(inference.intOf(getArg(args, 1, 'destination')) ?? NaN, rank);
+            if (from === undefined || to === undefined) {
+                return undefined;
+            }
+            const dims = [...shape.dims];
+            dims.splice(to, 0, ...dims.splice(from, 1));
+            return { dims, sep: shape.sep };
+        }
+
+        case 'expand_dims': {
+            const axes = inference.intsOf(getArg(args, 0, 'axis'));
+            const size = rank + (axes?.length ?? 0);
+            const at = axes?.map((axis) => normalizeAxis(axis, size));
+            if (!at || at.some((axis) => axis === undefined) || new Set(at).size !== at.length) {
+                return undefined;
+            }
+            const rest = [...shape.dims];
+            return {
+                dims: Array.from({ length: size }, (_, i) => (at.includes(i) ? '1' : rest.shift()!)),
+                sep: shape.sep,
+            };
+        }
+
+        case 'squeeze': {
+            const axis = getArg(args, 0, 'axis');
+            const given = axis && !inference.isNone(axis) ? [axis] : [];
+            return inference.method(shape, 'squeeze', { positional: given, keywords: new Map() });
+        }
+
+        case 'diagonal':
+        case 'trace': {
+            const keywords = new Map<string, ExpressionNode>();
+            for (const [from, to] of [['offset', 'offset'], ['axis1', 'dim1'], ['axis2', 'dim2']]) {
+                const arg = args.keywords.get(from);
+                if (arg) {
+                    keywords.set(to, arg);
+                }
+            }
+            const diagonal = inference.method(shape, 'diagonal', { positional: args.positional.slice(0, 3), keywords });
+            return name === 'trace' && diagonal ? { ...diagonal, dims: diagonal.dims.slice(0, -1) } : diagonal;
+        }
+
+        case 'repeat': {
+            // Each item so many times: along an axis, or of the flattened array.
+            const repeats = getArg(args, 0, 'repeats');
+            const count = (repeats && inference.sizeText(repeats)) ?? unknownDim;
+            if (!hasAxis(1)) {
+                return { dims: [multiplyDims([count, ...shape.dims])], sep: shape.sep };
+            }
+            const axis = axisAt(1);
+            return axis === undefined
+                ? undefined
+                : { dims: shape.dims.map((dim, i) => (i === axis ? multiplyDims([count, dim]) : dim)), sep: shape.sep };
+        }
+
+        case 'take': {
+            const indices = getArg(args, 0, 'indices');
+            const taken = indices && inference.dataShape(indices);
+            if (!taken || !hasAxis(1)) {
+                return taken;
+            }
+            const axis = axisAt(1);
+            return axis === undefined
+                ? undefined
+                : { dims: [...shape.dims.slice(0, axis), ...taken.dims, ...shape.dims.slice(axis + 1)], sep: shape.sep };
+        }
+
+        case 'dot':
+        case 'matmul': {
+            const other = getArg(args, 0, 'b', 'x2');
+            const otherShape = other && inference.shapeOf(other);
+            // dot of more than 2 dims doesn't line up the batches as @ does.
+            if (!otherShape || (name === 'dot' && otherShape.dims.length > 2)) {
+                return undefined;
+            }
+            return matmulShapes(shape, otherShape);
+        }
+
+        case 'searchsorted': {
+            const values = getArg(args, 0, 'v');
+            return values && inference.dataShape(values);
+        }
+    }
+    return undefined;
+}
+
+function numpyCreationShape(name: string, args: Args, inference: ShapeInference): Shape | undefined {
+    switch (name) {
+        case 'zeros':
+        case 'ones':
+        case 'empty':
+        case 'full':
+            return numpySizeShape(getArg(args, 0, 'shape'), inference);
+
+        case 'linspace':
+        case 'logspace':
+        case 'geomspace': {
+            const num = getArg(args, 2, 'num');
+            const starts = [getArg(args, 0, 'start'), getArg(args, 1, 'stop')];
+            if (starts.some((start) => !start || !inference.isNumber(start))) {
+                return undefined;
+            }
+            return num ? inference.sizeDims([num]) : { dims: ['50'], sep: undefined };
+        }
+
+        case 'eye':
+        case 'identity': {
+            const n = getArg(args, 0, name === 'eye' ? 'N' : 'n');
+            const m = name === 'eye' ? getArg(args, 1, 'M') : undefined;
+            return n ? inference.sizeDims([n, m && !inference.isNone(m) ? m : n]) : undefined;
+        }
+
+        case 'arange': {
+            // arange(stop), arange(start, stop[, step]); the dtype may be a fourth.
+            const [first, second, third] = args.positional;
+            const stop = second ?? args.keywords.get('stop') ?? first;
+            const start = stop === first ? args.keywords.get('start') : first ?? args.keywords.get('start');
+            const step = third ?? args.keywords.get('step');
+            if (!stop) {
+                return undefined;
+            }
+            if (step) {
+                const numbers = [start ? inference.intOf(start) : 0, inference.intOf(stop), inference.intOf(step)];
+                if (numbers.some((number) => number === undefined) || numbers[2] === 0) {
+                    return undefined;
+                }
+                const [from, to, by] = numbers as number[];
+                return { dims: [String(Math.max(0, Math.ceil((to - from) / by)))], sep: undefined };
+            }
+            const end = inference.sizeText(stop);
+            const from = start ? inference.sizeText(start) : '0';
+            if (end === undefined || from === undefined) {
+                return undefined;
+            }
+            return { dims: [from === '0' ? end : subtractDim(end, from)], sep: undefined };
+        }
+    }
+    return undefined;
+}
+
+const numpyCreation = new Set([
+    'zeros', 'ones', 'empty', 'full', 'linspace', 'logspace', 'geomspace', 'eye', 'identity', 'arange',
+]);
+
+function numpyRandomShape(name: string, node: CallNode, inference: ShapeInference): Shape | undefined {
+    if (name === 'rand' || name === 'randn') {
+        // Sizes one by one: np.random.randn(n, T).
+        const args = getArgs(node.d.args, 0, /* takeUnpacked */ true);
+        return args && args.positional.length > 0 ? inference.sizeDims(inference.sizeArgs(args)) : undefined;
+    }
+    const args = getArgs(node.d.args);
+    if (!args) {
+        return undefined;
+    }
+    const first = getArg(args, 0, 'x', 'a');
+    if (name === 'permutation' || name === 'permuted') {
+        // Of an int: that many indices. Of an array: its rows, shuffled.
+        return first && (inference.shapeOf(first) ?? inference.sizeDims([first]));
+    }
+    const index = Object.prototype.hasOwnProperty.call(numpyRandomSizeIndex, name)
+        ? numpyRandomSizeIndex[name]
+        : undefined;
+    if (index === undefined) {
+        return undefined;
+    }
+    const drawn = numpySizeShape(getArg(args, index, 'size'), inference);
+    const rows = name === 'choice' && first ? inference.shapeOf(first) : undefined;
+    if (!drawn || !rows || rows.dims.length <= 1) {
+        return drawn;
+    }
+    // Rows of an array: [k] of [n, T] is [k, T].
+    return args.keywords.has('axis') ? undefined : { dims: [...drawn.dims, ...rows.dims.slice(1)], sep: rows.sep };
+}
+
+function numpyCallShape(node: CallNode, callee: NumpyCallee, inference: ShapeInference): Shape | undefined {
+    const { module, name } = callee;
+    if (module === 'random') {
+        return numpyRandomShape(name, node, inference);
+    }
+    const args = getArgs(node.d.args);
+    if (!args) {
+        return undefined;
+    }
+
+    if (module === 'linalg') {
+        const matrix = getArg(args, 0, 'x', 'a');
+        const shape = matrix && inference.shapeOf(matrix);
+        if (!shape) {
+            return undefined;
+        }
+        switch (name) {
+            case 'norm':
+                return inference.reduce(
+                    shape,
+                    getArg(args, 2, 'axis'),
+                    inference.boolOf(getArg(args, 3, 'keepdims'), false)
+                );
+            case 'inv':
+                return shape;
+            case 'det':
+                return { dims: shape.dims.slice(0, -2), sep: shape.sep };
+        }
+        return undefined;
+    }
+
+    if (numpyCreation.has(name)) {
+        return numpyCreationShape(name, args, inference);
+    }
+    if (['array', 'asarray', 'asanyarray'].includes(name)) {
+        const data = getArg(args, 0, 'object', 'a');
+        return data && !args.keywords.has('ndmin') ? inference.dataShape(data) : undefined;
+    }
+    if (['concatenate', 'concat', 'stack', 'vstack', 'hstack', 'dstack', 'column_stack'].includes(name)) {
+        return numpyJoinShape(name, args, inference);
+    }
+    if (name === 'where' || numpyBroadcast.has(name)) {
+        const count = name === 'where' ? 3 : 2;
+        const operands = args.positional.slice(0, count);
+        const shapes = operands.map((operand) => inference.dataShape(operand));
+        return operands.length === count && shapes.every((shape) => shape)
+            ? broadcastShapes(shapes as Shape[])
+            : undefined;
+    }
+    if (name === 'einsum') {
+        // 'ij,jk->ik': one letter a dim, where einops has names with spaces.
+        const pattern = args.positional.length > 1 ? inference.strOf(args.positional[0]) : undefined;
+        const spaced = pattern?.replace(/\s+/g, '').replace(/\.\.\.|->|,|[A-Za-z]/g, (part) => ` ${part} `);
+        return spaced === undefined
+            ? undefined
+            : einsumShape(args.positional.slice(1).map((operand) => inference.shapeOf(operand)), spaced);
+    }
+
+    const first = getArg(args, 0, 'a', 'x', 'x1', 'arr', 'array', 'm', 'ary', 'A', 'v', 'element', 'prototype');
+    const shape = first && inference.shapeOf(first);
+    if (!first) {
+        return undefined;
+    }
+    const rest = numpyRestArgs(args, first);
+    const rank = shape?.dims.length ?? 0;
+
+    switch (name) {
+        case 'zeros_like':
+        case 'ones_like':
+        case 'empty_like':
+        case 'full_like': {
+            const size = args.keywords.get('shape');
+            return size && !inference.isNone(size) ? numpySizeShape(size, inference) : inference.dataShape(first);
+        }
+
+        case 'broadcast_to':
+            return numpySizeShape(getArg(rest, 0, 'shape'), inference);
+
+        case 'tile': {
+            // The whole array so many times along each axis, lined up from the right.
+            const reps = getArg(rest, 0, 'reps');
+            const counts = reps && (inference.sizesOf(reps) ?? [reps]).map((count) => inference.sizeText(count));
+            if (!shape || !counts || counts.some((count) => count === undefined)) {
+                return undefined;
+            }
+            const size = Math.max(rank, counts.length);
+            return {
+                dims: Array.from({ length: size }, (_, i) =>
+                    multiplyDims([counts[i - size + counts.length] ?? '1', shape.dims[i - size + rank] ?? '1'])
+                ),
+                sep: shape.sep,
+            };
+        }
+
+        case 'unique':
+            // With return_index and the like it's a tuple, which takes no shape.
+            return args.keywords.has('axis') || !shape ? undefined : { dims: [unknownDim], sep: shape.sep };
+
+        case 'flatnonzero':
+            return { dims: [unknownDim], sep: shape?.sep };
+
+        case 'argwhere':
+            return shape && { dims: [unknownDim, String(rank)], sep: shape.sep };
+    }
+    if (!shape) {
+        return numpyMethodShape(undefined, name, rest, inference);
+    }
+
+    switch (name) {
+        case 'diff': {
+            const nArg = getArg(rest, 0, 'n');
+            const axisArg = getArg(rest, 1, 'axis');
+            const n = nArg ? inference.intOf(nArg) : 1;
+            const axis = normalizeAxis(axisArg ? inference.intOf(axisArg) ?? NaN : -1, rank);
+            if (n === undefined || axis === undefined || rest.keywords.has('prepend') || rest.keywords.has('append')) {
+                return undefined;
+            }
+            return {
+                dims: shape.dims.map((dim, i) => (i === axis ? subtractDim(dim, String(n)) : dim)),
+                sep: shape.sep,
+            };
+        }
+
+        case 'pad': {
+            const widths = numpyPadWidths(getArg(rest, 0, 'pad_width'), rank, inference);
+            return widths && { dims: shape.dims.map((dim, i) => addDims([dim, String(widths[i])])), sep: shape.sep };
+        }
+
+        case 'diag': {
+            if (rest.positional.length > 0 || rest.keywords.size > 0) {
+                return undefined;
+            }
+            return rank === 1
+                ? { dims: [shape.dims[0], shape.dims[0]], sep: shape.sep }
+                : rank === 2
+                ? inference.method(shape, 'diagonal', { positional: [], keywords: new Map() })
+                : undefined;
+        }
+
+        case 'outer': {
+            const other = getArg(rest, 0, 'b');
+            const otherShape = other && inference.shapeOf(other);
+            return otherShape && { dims: [flattened(shape).dims[0], flattened(otherShape).dims[0]], sep: shape.sep };
+        }
+
+        case 'take_along_axis': {
+            const indices = getArg(rest, 0, 'indices');
+            return indices && inference.shapeOf(indices);
+        }
+
+        case 'percentile':
+        case 'quantile':
+        case 'nanpercentile':
+        case 'nanquantile': {
+            // One q: a reduction. Several put their own dim first.
+            const q = getArg(rest, 0, 'q');
+            const drawn = q && inference.dataShape(q);
+            const left = inference.reduce(
+                shape,
+                getArg(rest, 1, 'axis'),
+                inference.boolOf(rest.keywords.get('keepdims'), false)
+            );
+            return drawn && left && { dims: [...drawn.dims, ...left.dims], sep: shape.sep };
+        }
+
+        // These flatten nothing and take no axis of their own as methods: only a.f() has them.
+        case 'flatten':
+            return undefined;
+    }
+    return numpyMethodShape(shape, name, rest, inference);
+}
+
+// np.pad's total padding per axis, from numbers: 1, (before, after), ((b, a), (b, a)).
+function numpyPadWidths(
+    node: ExpressionNode | undefined,
+    rank: number,
+    inference: ShapeInference
+): number[] | undefined {
+    const ints = inference.intsOf(node);
+    if (ints) {
+        const total = ints.length === 1 ? 2 * ints[0] : ints.length === 2 ? ints[0] + ints[1] : undefined;
+        return total === undefined ? undefined : Array.from({ length: rank }, () => total);
+    }
+    if (!node || !isSizeDisplay(node)) {
+        return undefined;
+    }
+    const pairs = node.d.items.map((item) => (isSizeDisplay(item) ? inference.intsOf(item) : undefined));
+    if (pairs.length !== rank || pairs.some((pair) => pair?.length !== 2)) {
+        return undefined;
+    }
+    return pairs.map((pair) => pair![0] + pair![1]);
+}
+
+function numpyJoinShape(name: string, args: Args, inference: ShapeInference): Shape | undefined {
+    if (name === 'stack') {
+        return inference.joinShapes('stack', args);
+    }
+    if (name === 'concatenate' || name === 'concat') {
+        return inference.joinShapes('cat', args);
+    }
+    // vstack and friends: the axis depends on how many dims the parts have.
+    const rank = inference.joinedRank(getArg(args, 0, 'tup'));
+    if (rank === undefined || rank === 0) {
+        return undefined;
+    }
+    switch (name) {
+        case 'vstack':
+            return inference.joinShapes(rank === 1 ? 'stack' : 'cat', { ...args, joinAxis: 0 });
+        case 'hstack':
+            return inference.joinShapes('cat', { ...args, joinAxis: rank === 1 ? 0 : 1 });
+        case 'column_stack':
+            return inference.joinShapes(rank === 1 ? 'stack' : 'cat', { ...args, joinAxis: 1 });
+        case 'dstack':
+            return rank < 2 ? undefined : inference.joinShapes(rank === 2 ? 'stack' : 'cat', { ...args, joinAxis: 2 });
+    }
+    return undefined;
+}
+
+// What numpy's stubs type too loosely when the shape says more: a.shape's sizes are ints, and
+// a[0], np.matmul, np.dot and np.einsum (Any) are arrays when dims are left. Undefined: nothing
+// to add.
+function numpyResultType(node: ExpressionNode, resultType: Type, context: ShapeInferenceContext): Type | undefined {
+    if (node.nodeType === ParseNodeType.MemberAccess) {
+        if (
+            node.d.member.d.value !== 'shape' ||
+            !isClassInstance(resultType) ||
+            !isTupleClass(resultType) ||
+            !resultType.priv.tupleTypeArgs?.some((arg) => isAnyOrUnknown(arg.type))
+        ) {
+            return undefined;
+        }
+        const array = context.getType(node.d.leftExpr);
+        const int = context.getIntType?.();
+        if (!int || !isClassInstance(array) || !ClassType.isNumpyArray(array) || array.priv.tensorShape === undefined) {
+            return undefined;
+        }
+        return specializeTupleClass(resultType, [{ type: int, isUnbounded: true }]);
+    }
+
+    const inference = new ShapeInference(context);
+    if (node.nodeType === ParseNodeType.Call && isClassInstance(resultType) && ClassType.isBuiltIn(resultType, 'list')) {
+        return numpyListType(node, resultType, inference);
+    }
+    if (!isAnyOrUnknown(resultType)) {
+        return undefined;
+    }
+    // a == 0, a != b: Any in numpy's stubs (for object's sake), where a > 0 is an array of bools.
+    if (
+        node.nodeType === ParseNodeType.BinaryOperation &&
+        (node.d.operator === OperatorType.Equals || node.d.operator === OperatorType.NotEquals) &&
+        inference.isNumpyArray(node.d.leftExpr)
+    ) {
+        const compared = context.getOrderedComparisonType?.(node.d.leftExpr, node.d.rightExpr);
+        if (!compared || !isClassInstance(compared) || !ClassType.isNumpyArray(compared)) {
+            return undefined;
+        }
+        const shape = inferShape(node, inference);
+        return ClassType.cloneForTensorShape(compared, shape && formatShape(shape));
+    }
+    let operands: ExpressionNode[];
+    if (node.nodeType === ParseNodeType.Index) {
+        operands = [node.d.leftExpr];
+    } else if (node.nodeType === ParseNodeType.Call) {
+        const callee = getNumpyCallee(node, inference);
+        const isDotMethod =
+            !callee &&
+            node.d.leftExpr.nodeType === ParseNodeType.MemberAccess &&
+            node.d.leftExpr.d.member.d.value === 'dot';
+        if (!isDotMethod && !(callee?.module === 'numpy' && ['matmul', 'dot', 'einsum'].includes(callee.name))) {
+            return undefined;
+        }
+        operands = node.d.args.map((arg) => arg.d.valueExpr);
+        if (isDotMethod && node.d.leftExpr.nodeType === ParseNodeType.MemberAccess) {
+            operands.unshift(node.d.leftExpr.d.leftExpr);
+        }
+        operands = operands.filter((operand) => inference.strOf(operand) === undefined);
+    } else {
+        return undefined;
+    }
+    const arrays = operands.map((operand) => context.getType(operand));
+    const source = arrays[0];
+    if (!source || !isClassInstance(source) || source.shared.fullName !== 'numpy.ndarray') {
+        return undefined;
+    }
+    if (arrays.some((array) => !isClassInstance(array) || !ClassType.isNumpyArray(array))) {
+        return undefined;
+    }
+    // Different dtypes: which one comes out isn't worked out.
+    const dtype = ClassType.numpyDtypeName(source);
+    const isSameDtype = arrays.every((array) => ClassType.numpyDtypeName(array as ClassType) === dtype);
+    let shape: Shape | undefined;
+    try {
+        shape = inferShape(node, inference);
+    } catch {
+        shape = undefined;
+    }
+    // No dims left: a number, not an array.
+    const text = shape && shape.dims.length > 0 && !shape.dims.includes('...') ? formatShape(shape) : undefined;
+    return text === undefined ? undefined : numpyArrayOf(source, text, isSameDtype);
+}
+
+// A numpy function's list of arrays: np.split(a, 2) gives halves, [n, T] is [n/2, T]. The others'
+// arrays have no shape (a generic one's would be its argument's).
+function numpyListType(node: CallNode, resultType: ClassType, inference: ShapeInference): Type | undefined {
+    const element = resultType.priv.typeArgs?.[0];
+    if (!element || !isClassInstance(element) || !ClassType.isNumpyArray(element)) {
+        return undefined;
+    }
+    const callee = getNumpyCallee(node, inference);
+    if (!callee) {
+        return undefined;
+    }
+    const args = getArgs(node.d.args);
+    const array = args && getArg(args, 0, 'ary');
+    const shape = array && inference.shapeOf(array);
+    const count = args && inference.intOf(getArg(args, 1, 'indices_or_sections'));
+    const axisArg = args && getArg(args, 2, 'axis');
+    const axis = shape && normalizeAxis(axisArg ? inference.intOf(axisArg) ?? NaN : 0, shape.dims.length);
+    let part: string | undefined;
+    if (callee.name === 'split' && shape && count && count > 0 && axis !== undefined) {
+        const size = splitDim(shape.dims[axis], String(count));
+        const dims = shape.dims.map((dim, i) => (i === axis ? size : dim));
+        part = size === undefined ? undefined : formatShape({ dims: dims as string[], sep: shape.sep });
+    }
+    return ClassType.specialize(
+        resultType,
+        [ClassType.cloneForTensorShape(element, part)],
+        /* isTypeArgExplicit */ true
+    );
+}
+
+// An array with another shape, of this one's dtype (or of one that isn't known).
+function numpyArrayOf(source: ClassType, shape: string, keepsDtype = true): ClassType {
+    const [sizes, dtype] = source.priv.typeArgs ?? [];
+    let result = source;
+    if (sizes && dtype && isClassInstance(sizes) && isTupleClass(sizes)) {
+        const anySizes = specializeTupleClass(sizes, [{ type: AnyType.create(), isUnbounded: true }]);
+        result = ClassType.specialize(
+            source,
+            [anySizes, keepsDtype ? dtype : AnyType.create()],
+            /* isTypeArgExplicit */ true
+        );
+    }
+    return ClassType.cloneForTensorShape(result, shape);
+}
+
+// What iterating a numpy array with a shape gives: [n, T] gives arrays of [T] (numpy's stubs say
+// Any). Undefined for one dim, whose items are numbers.
+export function getNumpyIteratedType(type: Type): Type | undefined {
+    if (!isClassInstance(type) || type.shared.fullName !== 'numpy.ndarray' || type.priv.tensorShape === undefined) {
+        return undefined;
+    }
+    const dims = parseShape(type.priv.tensorShape)?.dims;
+    const row = getIteratedTensorShape(type.priv.tensorShape);
+    if (!dims || dims.length < 2 || dims.includes('...') || row === undefined) {
+        return undefined;
+    }
+    return numpyArrayOf(type, row);
 }
 
 // The shape markers (`x = ...  # [?]`) of a file, each with the text the editor shows in

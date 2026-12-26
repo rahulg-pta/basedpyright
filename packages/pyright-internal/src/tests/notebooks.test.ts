@@ -64,3 +64,12 @@ test('unused call result at end of notebook cell', () => {
         errors: [{ code: DiagnosticRule.reportUnusedCoroutine, line: 3 }],
     });
 });
+
+test('a function sees a name from the cells above before the ones below', () => {
+    const analysisResults = typeAnalyzeSampleFiles(['notebookSameNameInCells.ipynb']);
+    tExpect(analysisResults.length).toStrictEqual(5);
+    [0, 1, 2, 4].forEach((cell) => validateResultsButBased(analysisResults[cell], { errors: [] }));
+    validateResultsButBased(analysisResults[3], {
+        errors: [{ code: DiagnosticRule.reportAssertTypeFailure, line: 2 }],
+    });
+});
