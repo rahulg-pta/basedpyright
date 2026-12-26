@@ -141,3 +141,17 @@ def carried_numbers(img: torch.Tensor, time: torch.Tensor):
     four = y + 1  # [4, 3, 32, 32]
     slip = img + 1  # [1, 3, 32, 32]
     return nested, added, row, joined, named, four, slip
+
+
+# A numpy array's comment says np, a tensor's doesn't.
+def says_np(x: torch.Tensor):
+    # x: [B, T]
+    import numpy as np
+
+    a = np.zeros((3, 4))  # np[3, 4]
+    b = np.zeros((3, 4))  # np.float64[3, 4]
+    plain = np.zeros((3, 4))  # [3, 4]
+    tensor = x * 2  # np[B, T]
+    slip = np.zeros((3, 4))  # np.uint8[3, 4]
+    asked = np.zeros((3, 4))  # [?]
+    return a, b, plain, tensor, slip, asked

@@ -304,7 +304,7 @@ function printTypeInternal(
     // If this is a type alias, see if we should use its name rather than
     // the type it represents.
     // A numpy array with a shape prints it, not the alias its type came by (np.zeros returns
-    // numpy's own `_Array[...]`, others NDArray[...]): ndarray float64[n, T].
+    // numpy's own `_Array[...]`, others NDArray[...]): np.float64[n, T].
     const printsShape =
         !!shapeSeparatorOf(printTypeFlags) &&
         isClassInstance(type) &&
@@ -1180,14 +1180,18 @@ function printObjectTypeForClassInternal(
 
     // A tensor with a shape comment prints it: Tensor[B T V].
     // A non-float dtype before it: Tensor bool[T, T], or Tensor bool with no shape.
-    // A numpy array with a shape prints like a tensor, its dtype from its type arguments:
-    // ndarray int64[n, T+1].
+    // A numpy array with a shape prints as its comment is written, its dtype from its type
+    // arguments: np.int64[n, T+1], or np[n, T+1].
     // Every shape prints in the project's style, whatever it was written or worked out in.
     const shapeSeparator = shapeSeparatorOf(printTypeFlags);
     if (shapeSeparator && type.priv.tensorShape !== undefined && ClassType.isNumpyArray(type)) {
         const numpyDtype = ClassType.numpyDtypeName(type);
         const shape = restyleShape(type.priv.tensorShape, shapeSeparator);
-        return `${objName}${numpyDtype !== undefined ? ` ${numpyDtype}` : ''}[${shape}]`;
+        // A subclass keeps its name: memmap float32[n, T].
+        if (type.shared.fullName !== 'numpy.ndarray') {
+            return `${objName}${numpyDtype !== undefined ? ` ${numpyDtype}` : ''}[${shape}]`;
+        }
+        return `np${numpyDtype !== undefined ? `.${numpyDtype}` : ''}[${shape}]`;
     }
     if (shapeSeparator && (type.priv.tensorShape !== undefined || type.priv.tensorDtype !== undefined)) {
         const dtype = type.priv.tensorDtype !== undefined ? ` ${type.priv.tensorDtype}` : '';

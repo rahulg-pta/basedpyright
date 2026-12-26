@@ -32,8 +32,8 @@
 
 // numpy's stubs return their arrays by an alias (_Array, NDArray): the shape shows, not its name.
 helper.verifyHover('markdown', {
-    marker1: '```python\n(function) def load(n: int, T: int) -> tuple[ndarray float64[n, T], ndarray float64[n, T]]\n```',
-    marker2: '```python\n(variable) image: ndarray float64[n, T]\n```',
-    marker3: '```python\n(variable) warm: ndarray float64[n, T]\n```',
-    marker4: '```python\n(variable) row: ndarray float64[T]\n```',
+    marker1: '```python\n(function) def load(n: int, T: int) -> tuple[np.float64[n, T], np.float64[n, T]]\n```',
+    marker2: '```python\n(variable) image: np.float64[n, T]\n```',
+    marker3: '```python\n(variable) warm: np.float64[n, T]\n```',
+    marker4: '```python\n(variable) row: np.float64[T]\n```',
 });

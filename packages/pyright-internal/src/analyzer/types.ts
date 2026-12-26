@@ -1212,8 +1212,8 @@ export namespace ClassType {
         );
     }
 
-    // A numpy array (numpy.ndarray or a subclass): takes shapes like a tensor, its dtype stays in
-    // its type arguments.
+    // A numpy array (numpy.ndarray or a subclass): takes shapes like a tensor. Its dtype is in its
+    // type arguments; tensorDtype holds one they don't say (a comment's, `x.byte().numpy()`).
     export function isNumpyArray(classType: ClassType): boolean {
         return classType.shared.mro.some((mroClass) => isClass(mroClass) && mroClass.shared.fullName === 'numpy.ndarray');
     }
@@ -1223,9 +1223,18 @@ export namespace ClassType {
         return isTorchTensor(classType) || isNumpyArray(classType);
     }
 
-    // A numpy array's dtype by name, from its dtype[...] type argument: int64, uint16, float32,
-    // bool (undefined when not known).
+    // A numpy array's dtype by name: int64, uint16, float32, bool (undefined when not known).
     export function numpyDtypeName(classType: ClassType): string | undefined {
+        return classType.priv.tensorDtype ?? numpyTypeArgDtype(classType);
+    }
+
+    // A tensor's or array's dtype, by its own library's name (long, int64).
+    export function arrayDtype(classType: ClassType): string | undefined {
+        return isNumpyArray(classType) ? numpyDtypeName(classType) : classType.priv.tensorDtype;
+    }
+
+    // The one its dtype[...] type argument says.
+    function numpyTypeArgDtype(classType: ClassType): string | undefined {
         const dtypeArg = classType.priv.typeArgs?.[1];
         if (!dtypeArg || !isClass(dtypeArg) || dtypeArg.shared.name !== 'dtype') {
             return undefined;
@@ -1255,8 +1264,12 @@ export namespace ClassType {
         return newClassType;
     }
 
-    // The tensor with this dtype (undefined: a float tensor, or one whose dtype isn't known).
+    // The tensor with this dtype (undefined: a float tensor, or one whose dtype isn't known; for a
+    // numpy array, the one its type arguments say).
     export function cloneForTensorDtype(classType: ClassType, dtype: string | undefined): ClassType {
+        if (dtype !== undefined && isNumpyArray(classType) && dtype === numpyTypeArgDtype(classType)) {
+            dtype = undefined;
+        }
         if (classType.priv.tensorDtype === dtype) {
             return classType;
         }

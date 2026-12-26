@@ -478,6 +478,15 @@ test("numpy's functions: arrays from sizes, np.f(a), rng.f(size), numpy's own ax
     validateResults(analysisResults, 0);
 });
 
+test("a numpy array's dtype from the tensor it comes from (x.byte().numpy()) or from a comment", () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_tensor_shapes'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_tensor_shapes/numpy_dtypes.py'], configOptions);
+    validateResults(analysisResults, 0);
+});
+
 test('shapes in containers: [[S]] on lists, {str: [S]} on dicts, shared shapes, argument comments, norm, several tensor indices, diagonal, exact division (Dh/2), chunk, unflatten, outer', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.diagnosticRuleSet.shapeSeparator = 'comma';
@@ -550,6 +559,9 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '127: Shape comment "[4, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (4 vs B=1)',
         '141: Shape comment "[4, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, SIZE, SIZE] (4 vs B=1)',
         '142: Shape comment "[1, 3, 32, 32]" disagrees with the code: the fork works out [B, 3, 32, 32] (1 vs B)',
+        '153: Shape comment "[3, 4]" disagrees with the code: the fork works out np.float64[3, 4] (a numpy array: write np)',
+        '154: Shape comment "np[B, T]" disagrees with the code: the fork works out [B, T] (a tensor, not a numpy array)',
+        '155: Shape comment "np.uint8[3, 4]" disagrees with the code: the fork works out np.float64[3, 4] (uint8 vs float64)',
     ]);
 
     // Without a shape style, no shapes and no checks.

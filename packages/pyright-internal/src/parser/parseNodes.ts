@@ -1088,9 +1088,10 @@ export interface AssignmentNode extends ParseNodeBase<ParseNodeType.Assignment> 
 // What a shape comment says about one value, written the way Python writes the value:
 // `[B, T]` a tensor (`bool[T, T]` with a dtype), `[[B, T]]` a list (or any iterable) of them,
 // `L * [[B, T]]` with a count, `{str: [B, T]}` a dict's values, `([B], [T])` a tuple (the
-// parens only needed inside another spec), `[(...) -> ...]` a list of callables.
+// parens only needed inside another spec), `[(...) -> ...]` a list of callables. A numpy array
+// says so: `np[B, T]`, `np.uint8[B, T]` (`numpy`, its dtype by numpy's own name).
 export type ShapeSpec =
-    | { kind: 'tensor'; shape: string; dtype?: string | undefined }
+    | { kind: 'tensor'; shape: string; dtype?: string | undefined; numpy?: boolean | undefined }
     | { kind: 'list'; element: ShapeSpec; count?: string | undefined }
     | { kind: 'dict'; key: string; value: ShapeSpec }
     | { kind: 'tuple'; items: ShapeSpec[] }
@@ -1128,8 +1129,10 @@ export interface ShapeComment {
 export namespace ShapeComment {
     // The dtypes a shape comment can name before its bracket: `bool[T, T]`, `long[B, T]`.
     const dtypePattern =
-        '(?:bool|long|int|short|uint8|int8|int16|int32|int64|half|bfloat16|float16|float32|float64|float|double|cfloat|complex64|complex128)';
-    const dtypeRegEx = new RegExp(`^${dtypePattern}(?=\\[)`);
+        '(?:bool|long|int|short|uint8|uint16|uint32|uint64|int8|int16|int32|int64|half|bfloat16|float16|float32|float64|float|double|cfloat|complex64|complex128)';
+    // A numpy array: `np[B, T]`, or with its dtype, `np.uint8[B, T]`.
+    const numpyPattern = 'np(?:\\.(?:bool_?|u?int(?:8|16|32|64)|float(?:16|32|64)|complex(?:64|128)))?';
+    const prefixRegEx = new RegExp(`^(?:${dtypePattern}|${numpyPattern})(?=\\[)`);
     // A count before a list: `L * [[..]]`.
     const countPrefixRegEx = /^([A-Za-z_][A-Za-z0-9_.]*|\d+|\([^()\r\n]*\))[ \t]*\*[ \t]*(?=[[(])/;
     const countSuffixRegEx = /^[ \t]*\*[ \t]*([A-Za-z_][A-Za-z0-9_.]*|\d+|\([^()\r\n]*\))/;
@@ -1158,7 +1161,7 @@ export namespace ShapeComment {
     export function search(text: string): number {
         return text.search(
             new RegExp(
-                `(?:\\beach[ \\t]+)?(?:(?:[A-Za-z_][A-Za-z0-9_.]*|\\d+)[ \\t]*\\*[ \\t]*[[(]|${dtypePattern}?\\[|[({])`
+                `(?:\\beach[ \\t]+)?(?:(?:[A-Za-z_][A-Za-z0-9_.]*|\\d+)[ \\t]*\\*[ \\t]*[[(]|(?:${dtypePattern}|\\b${numpyPattern})?\\[|[({])`
             )
         );
     }
@@ -1172,7 +1175,7 @@ export namespace ShapeComment {
     export function write(spec: ShapeSpec): string {
         switch (spec.kind) {
             case 'tensor':
-                return `${spec.dtype ?? ''}[${spec.shape}]`;
+                return `${spec.numpy ? (spec.dtype ? `np.${spec.dtype}` : 'np') : spec.dtype ?? ''}[${spec.shape}]`;
             case 'list': {
                 const list = `[${write(spec.element)}]`;
                 return spec.count !== undefined ? `${spec.count} * ${list}` : list;
@@ -1239,13 +1242,12 @@ export namespace ShapeComment {
             return spec;
         }
 
-        // `[B, T]`, `bool[T, T]`, `[[B, T]]`, `[(...) -> ...]`.
+        // `[B, T]`, `bool[T, T]`, `np.uint8[B, T]`, `[[B, T]]`, `[(...) -> ...]`.
         bracketed(): ShapeSpec | undefined {
-            const dtypeMatch = this.text.slice(this.index).match(dtypeRegEx);
-            const dtype = dtypeMatch ? normalizeDtype(dtypeMatch[0]) : undefined;
-            if (dtypeMatch) {
-                this.index += dtypeMatch[0].length;
-            }
+            const prefix = this.text.slice(this.index).match(prefixRegEx)?.[0];
+            const numpy = prefix !== undefined && /^np\b/.test(prefix);
+            const dtype = numpy ? prefix.slice('np.'.length).replace(/_$/, '') || undefined : normalizeDtype(prefix);
+            this.index += prefix?.length ?? 0;
             if (this.text[this.index] !== '[') {
                 return undefined;
             }
@@ -1254,12 +1256,12 @@ export namespace ShapeComment {
             const next = this.text[this.index];
             const inner = this.text.slice(this.index);
             if (
-                dtype === undefined &&
+                prefix === undefined &&
                 (next === '[' ||
                     next === '(' ||
                     next === '{' ||
                     /^[A-Za-z0-9_.]+[ \t]*\*[ \t]*[[(]/.test(inner) ||
-                    dtypeRegEx.test(inner))
+                    prefixRegEx.test(inner))
             ) {
                 // A list: its element (`[long[B, T]]` one with a dtype). Else a tensor whose
                 // first dim has parens: `[(B*T), E]`.
@@ -1281,7 +1283,7 @@ export namespace ShapeComment {
             const shape = normalizeShape(this.text.slice(this.index, close));
             this.noteClose(close);
             this.index = close + 1;
-            return { kind: 'tensor', shape, ...(dtype !== undefined ? { dtype } : {}) };
+            return { kind: 'tensor', shape, ...(dtype !== undefined ? { dtype } : {}), ...(numpy ? { numpy } : {}) };
         }
 
         // `{str: [B, T]}`.
@@ -1347,7 +1349,7 @@ export namespace ShapeComment {
                         break;
                     }
                     this.skipSpaces();
-                    if (this.text[this.index] !== '[' && !dtypeRegEx.test(this.text.slice(this.index))) {
+                    if (this.text[this.index] !== '[' && !prefixRegEx.test(this.text.slice(this.index))) {
                         this.index = before;
                         break;
                     }

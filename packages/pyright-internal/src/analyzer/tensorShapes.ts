@@ -64,6 +64,9 @@ export interface ShapeCommentOptions {
     // torch.Tensor: an empty list takes it as its element (`norms = []  # [[C]]`).
     getTensorType?: () => ClassType | undefined;
 
+    // numpy.ndarray, for a spec that says `np`.
+    getArrayType?: () => ClassType | undefined;
+
     // A builtin class by name, for an empty dict's key (`acts = {}  # {str: [B, T, E]}`).
     getBuiltinType?: (name: string) => Type | undefined;
 }
@@ -117,12 +120,9 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
             // An Any value (`w = zs[0] @ W  # [D]` with zs untyped): the comment says it's a
             // tensor, as an unannotated parameter's shape line does.
             if (isAnyOrUnknown(type)) {
-                const tensorClass = options?.getTensorType?.();
-                if (tensorClass) {
-                    type = ClassType.cloneAsInstance(tensorClass);
-                }
+                type = emptyElement(spec, options) ?? type;
             }
-            return applyTensorShape(type, spec.shape, spec.dtype);
+            return applyTensorShape(type, spec);
         }
         case 'signature':
             return applyTensorSignature(type, spec.text);
@@ -213,8 +213,8 @@ export function applySpec(type: Type, spec: ShapeSpec, options?: ShapeCommentOpt
 function emptyElement(spec: ShapeSpec, options: ShapeCommentOptions | undefined): Type | undefined {
     switch (spec.kind) {
         case 'tensor': {
-            const tensorClass = options?.getTensorType?.();
-            return tensorClass ? ClassType.cloneAsInstance(tensorClass) : undefined;
+            const arrayClass = spec.numpy ? options?.getArrayType?.() : options?.getTensorType?.();
+            return arrayClass ? ClassType.cloneAsInstance(arrayClass) : undefined;
         }
         case 'list':
         case 'dict': {
@@ -294,18 +294,17 @@ function applySpecsToElements(type: Type, specs: ShapeSpec[], options: ShapeComm
 }
 
 // A written dtype (`# long[B, T]`) replaces the tensor's, `float` clears it; with none written,
-// the dtype the tensor has stays.
-export function applyTensorShape(type: Type, shape: string, dtype?: string): Type {
+// the dtype the tensor has stays. A spec that says `np` is for numpy arrays, any other for tensors.
+function applyTensorShape(type: Type, spec: TensorText): Type {
+    const { shape, dtype, numpy } = spec;
     return mapSubtypes(type, (subtype) => {
-        if (isClassInstance(subtype) && ClassType.isShapedArray(subtype)) {
-            if (ClassType.isNumpyArray(subtype)) {
-                // A numpy array's dtype is in its type arguments.
-                return ClassType.cloneForTensorShape(subtype, shape);
-            }
-            const shaped = ClassType.cloneForTensorShape(subtype, shape);
-            return dtype === undefined ? shaped : ClassType.cloneForTensorDtype(shaped, dtype === 'float' ? undefined : dtype);
+        if (!isClassInstance(subtype) || !ClassType.isShapedArray(subtype) || ClassType.isNumpyArray(subtype) !== !!numpy) {
+            return subtype;
         }
-        return subtype;
+        const shaped = ClassType.cloneForTensorShape(subtype, shape);
+        return dtype === undefined
+            ? shaped
+            : ClassType.cloneForTensorDtype(shaped, dtype === 'float' && !numpy ? undefined : dtype);
     });
 }
 
@@ -488,6 +487,22 @@ export function getParamShapeFromDocstring(paramNode: ParameterNode): ParamShape
         }
     }
     return undefined;
+}
+
+// Whether a spec is for numpy arrays (`np[B, T]`, a list of them, ...).
+export function isNumpySpec(spec: ShapeSpec): boolean {
+    switch (spec.kind) {
+        case 'tensor':
+            return !!spec.numpy;
+        case 'list':
+            return isNumpySpec(spec.element);
+        case 'dict':
+            return isNumpySpec(spec.value);
+        case 'tuple':
+            return spec.items.some(isNumpySpec);
+        case 'signature':
+            return false;
+    }
 }
 
 // A value of the type a spec writes, for a parameter with no annotation: a tensor for `[B, T]`, a
@@ -1117,6 +1132,12 @@ class ShapeInference {
         const type = this.context.getType(node);
         const name = isClassInstance(type) && ClassType.isNumpyArray(type) ? ClassType.numpyDtypeName(type) : undefined;
         return name !== undefined ? numpyToTorchDtype[name] : undefined;
+    }
+
+    // The same by numpy's name.
+    numpyDtype(node: ExpressionNode): string | undefined {
+        const type = this.context.getType(node);
+        return isClassInstance(type) && ClassType.isNumpyArray(type) ? ClassType.numpyDtypeName(type) : undefined;
     }
 
     isNumber(node: ExpressionNode): boolean {
@@ -2630,7 +2651,61 @@ function inferShapedType(node: ExpressionNode, resultType: Type, context: ShapeI
     if (dtype && isClassInstance(result) && ClassType.isTorchTensor(result)) {
         result = ClassType.cloneForTensorDtype(result, dtype.dtype);
     }
+    if (isClassInstance(result) && ClassType.isNumpyArray(result)) {
+        const numpyDtype = inferNumpyDtype(node, inference);
+        if (numpyDtype) {
+            result = ClassType.cloneForTensorDtype(result, numpyDtype.dtype);
+        }
+    }
     return result;
+}
+
+// The numpy methods whose result has their array's dtype (its stubs say so too, but have no dtype
+// to pass on for a plain np.ndarray).
+const numpyKeepDtypeMethods = new Set([
+    'reshape', 'transpose', 'swapaxes', 'squeeze', 'ravel', 'flatten', 'copy', 'repeat', 'take', 'clip', 'diagonal',
+]);
+// The same as functions: np.flip(a).
+const numpyKeepDtypeFunctions = new Set([
+    ...numpyKeepDtypeMethods, 'expand_dims', 'flip', 'fliplr', 'flipud', 'roll', 'rot90', 'tile', 'pad', 'moveaxis',
+    'broadcast_to', 'zeros_like', 'ones_like', 'empty_like', 'full_like', 'ascontiguousarray', 'sort',
+]);
+
+// A numpy result's dtype where numpy's stubs lose it: x.byte().numpy() is uint8, and what's taken
+// from an array whose dtype a comment gave has it too. Undefined: the result's type has the answer.
+function inferNumpyDtype(node: ExpressionNode, inference: ShapeInference): DtypeResult {
+    if (node.nodeType === ParseNodeType.Index) {
+        return inference.isNumpyArray(node.d.leftExpr) ? { dtype: inference.numpyDtype(node.d.leftExpr) } : undefined;
+    }
+    if (node.nodeType === ParseNodeType.MemberAccess) {
+        return ['T', 'mT'].includes(node.d.member.d.value) && inference.isNumpyArray(node.d.leftExpr)
+            ? { dtype: inference.numpyDtype(node.d.leftExpr) }
+            : undefined;
+    }
+    if (node.nodeType !== ParseNodeType.Call) {
+        return undefined;
+    }
+    const args = getArgs(node.d.args);
+    if (!args || args.keywords.has('dtype')) {
+        return { dtype: undefined };
+    }
+    const callee = node.d.leftExpr;
+    if (callee.nodeType === ParseNodeType.MemberAccess) {
+        const member = callee.d.member.d.value;
+        if (inference.isNumpyArray(callee.d.leftExpr)) {
+            return { dtype: numpyKeepDtypeMethods.has(member) ? inference.numpyDtype(callee.d.leftExpr) : undefined };
+        }
+        if (member === 'numpy' && inference.isTensor(callee.d.leftExpr)) {
+            const dtype = inference.dtypeOf(callee.d.leftExpr);
+            return { dtype: dtype !== undefined ? torchToNumpyDtype(dtype) : undefined };
+        }
+    }
+    const numpyCallee = getNumpyCallee(node, inference);
+    const first = args.positional[0];
+    if (numpyCallee?.module === 'numpy' && numpyKeepDtypeFunctions.has(numpyCallee.name) && first) {
+        return { dtype: inference.isNumpyArray(first) ? inference.numpyDtype(first) : undefined };
+    }
+    return { dtype: undefined };
 }
 
 // x.topk(5).indices: the field's tensor.
@@ -3011,6 +3086,12 @@ const numpyToTorchDtype: Record<string, string | undefined> = {
     complex64: 'cfloat',
     complex128: 'cdouble',
 };
+
+// The way back: long -> int64, byte's uint8 -> uint8 (undefined for one numpy doesn't have, and
+// for `float`: a tensor with no dtype may be one that isn't known).
+function torchToNumpyDtype(dtype: string): string | undefined {
+    return Object.keys(numpyToTorchDtype).find((name) => numpyToTorchDtype[name] === dtype);
+}
 
 // Methods and functions whose result has their tensor's dtype.
 const keepDtypeNames = new Set([
@@ -5356,7 +5437,11 @@ function numpyArrayOf(source: ClassType, shape: string, keepsDtype = true): Clas
             /* isTypeArgExplicit */ true
         );
     }
-    return ClassType.cloneForTensorShape(result, shape);
+    // A dtype a comment gave comes along with the type arguments' one.
+    return ClassType.cloneForTensorDtype(
+        ClassType.cloneForTensorShape(result, shape),
+        keepsDtype ? source.priv.tensorDtype : undefined
+    );
 }
 
 // What iterating a numpy array with a shape gives: [n, T] gives arrays of [T] (numpy's stubs say
@@ -5387,10 +5472,11 @@ export interface ShapeMarker {
     suffix?: string;
 }
 
-// A tensor's shape with its dtype, as a comment writes them: `[B, T]`, `bool[T, T]`.
+// A tensor's shape with its dtype, as a comment writes them: `[B, T]`, `bool[T, T]`, `np.uint8[B, T]`.
 interface TensorText {
     shape: string;
     dtype?: string | undefined;
+    numpy?: boolean | undefined;
 }
 
 // While markers are written, the project's shape style, so a marker shows what the hover shows.
@@ -5401,11 +5487,15 @@ function tensorTextOf(type: Type | undefined): TensorText | undefined {
         return undefined;
     }
     const shape = markerSeparator ? restyleShape(type.priv.tensorShape, markerSeparator) : type.priv.tensorShape;
-    return { shape, dtype: type.priv.tensorDtype };
+    const dtype = ClassType.arrayDtype(type);
+    // One a comment can't write (str, datetime64) is left out.
+    return ClassType.isNumpyArray(type)
+        ? { shape, dtype: dtype! in numpyToTorchDtype ? dtype : undefined, numpy: true }
+        : { shape, dtype };
 }
 
 function writeTensorText(text: TensorText | undefined): string {
-    return text ? `${text.dtype ?? ''}[${text.shape}]` : '[?]';
+    return text ? ShapeComment.write({ kind: 'tensor', ...text }) : '[?]';
 }
 
 const dictClassNames = ['dict', 'Mapping', 'MutableMapping', 'defaultdict', 'OrderedDict'];
@@ -5743,7 +5833,7 @@ function returnPair(node: ReturnNode, getType: (node: ExpressionNode) => Type | 
 function writtenAgrees(written: TensorText, inferred: TensorText | undefined): boolean {
     const inferredShape = inferred ? parseShape(inferred.shape) : undefined;
     const writtenShape = parseShape(written.shape);
-    if (!inferredShape || !writtenShape || !sameShape(inferredShape, writtenShape)) {
+    if (!inferredShape || !writtenShape || !sameShape(inferredShape, writtenShape) || !written.numpy !== !inferred!.numpy) {
         return false;
     }
     return written.dtype === undefined || written.dtype === inferred!.dtype;
@@ -5769,7 +5859,7 @@ function elementTexts(type: Type | undefined, count: number): (string | undefine
     }
     if (ClassType.isShapedArray(type)) {
         const row = type.priv.tensorShape !== undefined ? getIteratedTensorShape(type.priv.tensorShape) : undefined;
-        return Array(count).fill(row !== undefined ? writeTensorText({ shape: row, dtype: type.priv.tensorDtype }) : undefined);
+        return Array(count).fill(row !== undefined ? writeTensorText({ ...tensorTextOf(type), shape: row }) : undefined);
     }
     const element = type.priv.typeArgs?.[0];
     return element ? Array(count).fill(specTextOf(element, 1)) : undefined;
@@ -5860,7 +5950,7 @@ export function getRedundantReturnShape(
         return (
             spec.kind === 'tensor' &&
             inferredSpec?.kind === 'tensor' &&
-            writtenAgrees(spec, { shape: inferredSpec.shape, dtype: inferredSpec.dtype })
+            writtenAgrees(spec, inferredSpec)
         );
     });
     return agrees ? { start: pair.start, end: pair.end, shape: ShapeComment.writeSpecs(pair.comment) } : undefined;
@@ -6094,7 +6184,7 @@ interface TensorCheck {
     inferredDtype?: string | undefined;
 }
 
-function checkTensor(written: { shape: string; dtype?: string | undefined }, inferred: ShapeSpec | undefined | 'conflict'): TensorCheck {
+function checkTensor(written: TensorText, inferred: ShapeSpec | undefined | 'conflict'): TensorCheck {
     const writtenShape = parseShape(written.shape);
     const count = writtenShape?.dims.length ?? 0;
     const all = (status: ShapeDimStatus, detail?: string): TensorCheck => ({
@@ -6108,6 +6198,10 @@ function checkTensor(written: { shape: string; dtype?: string | undefined }, inf
     }
     if (inferred === 'conflict' || inferred.kind !== 'tensor') {
         return all('mismatch', inferred === 'conflict' ? undefined : `${ShapeComment.write(inferred)} is not one tensor`);
+    }
+    // A numpy array where the comment says a tensor, or the other way around.
+    if (!written.numpy !== !inferred.numpy) {
+        return all('mismatch', inferred.numpy ? 'a numpy array: write np' : 'a tensor, not a numpy array');
     }
     const inferredShape = parseShape(inferred.shape);
     if (!writtenShape || !inferredShape) {

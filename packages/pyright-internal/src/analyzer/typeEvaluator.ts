@@ -427,6 +427,7 @@ import {
     getNumpyIteratedType,
     getParamShapeFromDocstring,
     applySpec,
+    isNumpySpec,
     typeForSpec,
     getReturnShapeFromDocstring,
     getShapeCommentForTarget,
@@ -3975,12 +3976,12 @@ export function createTypeEvaluator(
         if (shape === undefined) {
             return undefined;
         }
-        const tensorClass = getTypeOfModule(param, 'Tensor', ['torch']);
-        if (!tensorClass || !isInstantiableClass(tensorClass) || !ClassType.isTorchTensor(tensorClass)) {
+        const options = shapeOptions(param);
+        if (!(isNumpySpec(shape.spec) ? options.getArrayType?.() : options.getTensorType?.())) {
             return undefined;
         }
         // A container's spec (`# xs: [[B, T]]`) gives a list or dict of tensors.
-        const tensorType = typeForSpec(shape.spec, shapeOptions(param));
+        const tensorType = typeForSpec(shape.spec, options);
         if (!tensorType) {
             return undefined;
         }
@@ -3991,13 +3992,19 @@ export function createTypeEvaluator(
         return tensorType;
     }
 
-    // torch.Tensor, for a shape comment that makes an empty list a list of tensors.
+    // torch.Tensor and numpy.ndarray, for a shape comment that makes an empty list a list of them.
     function shapeOptions(node: ParseNode): ShapeCommentOptions {
         return {
             getTensorType: () => {
                 const tensorClass = getTypeOfModule(node, 'Tensor', ['torch']);
                 return tensorClass && isInstantiableClass(tensorClass) && ClassType.isTorchTensor(tensorClass)
                     ? tensorClass
+                    : undefined;
+            },
+            getArrayType: () => {
+                const arrayClass = getTypeOfModule(node, 'ndarray', ['numpy']);
+                return arrayClass && isInstantiableClass(arrayClass) && ClassType.isNumpyArray(arrayClass)
+                    ? ClassType.specialize(arrayClass, arrayClass.shared.typeParams.map(() => UnknownType.create()))
                     : undefined;
             },
             getBuiltinType: (name: string) => {
@@ -4375,7 +4382,7 @@ export function createTypeEvaluator(
                 ) {
                     destType = ClassType.cloneForTensorDtype(
                         ClassType.cloneForTensorShape(destType, assigned.priv.tensorShape),
-                        assigned.priv.tensorDtype
+                        ClassType.arrayDtype(assigned)
                     );
                 }
             }
@@ -26739,7 +26746,7 @@ export function createTypeEvaluator(
             return shaped
                 ? ClassType.cloneForTensorDtype(
                       ClassType.cloneForTensorShape(declared, shaped.priv.tensorShape),
-                      shaped.priv.tensorDtype
+                      ClassType.arrayDtype(shaped)
                   )
                 : undefined;
         }
