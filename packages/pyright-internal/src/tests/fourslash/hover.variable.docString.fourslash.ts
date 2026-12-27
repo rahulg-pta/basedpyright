@@ -40,10 +40,11 @@
 //// [|/*marker6*/x|] = 123670029844611072
 
 helper.verifyHover('markdown', {
-    marker1: '```python\n(variable) x: int\n```\n---\ntest x',
-    marker2: '```python\n(variable) def func(float) -> float\n```\n---\nA given function',
-    marker3: '```python\n(variable) y: Literal[2]\n```\n---\ntest y',
+    marker1: '```python\n(variable) x: int\n```\n---\n```python\nself.x = 1\n```\n---\ntest x',
+    marker2:
+        '```python\n(variable) def func(float) -> float\n```\n---\n```python\nself.func = func\n```\n---\nA given function',
+    marker3: '```python\n(variable) y: Literal[2]\n```\n---\n```python\ny = 2\n```\n---\ntest y',
     marker4: '```python\n(variable) z: int\n```\n---\ntest z',
     marker5: "```python\n(type) SomeType = List[int | str]\n```\n---\nHere's some documentation about SomeType",
-    marker6: '```python\n(variable) x: Literal[123670029844611072]\n```',
+    marker6: '```python\n(variable) x: Literal[123670029844611072]\n```\n---\n```python\nx = 123670029844611072\n```',
 });

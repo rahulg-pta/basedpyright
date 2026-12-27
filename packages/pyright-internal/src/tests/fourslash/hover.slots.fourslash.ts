@@ -11,5 +11,5 @@
 //// y = Chat()
 //// y.[|/*marker*/id|]
 helper.verifyHover('markdown', {
-    marker: '```python\n(variable) id: int\n```\n---\nThe ID of the channel.',
+    marker: '```python\n(variable) id: int\n```\n---\n```python\nself.id = 1234\n```\n---\nThe ID of the channel.',
 });

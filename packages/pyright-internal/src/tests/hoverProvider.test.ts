@@ -633,10 +633,11 @@ test('hover on class Foo and its __call__ method with overloads', async () => {
     state.openFile(marker1.fileName);
 
     state.verifyHover('markdown', {
-        marker1: '```python\n(variable) foo: Foo\n```',
-        marker2: '```python\n(variable) def foo(a: int) -> int\n```',
-        marker3: '```python\n(variable) def foo(a: str) -> str\n```',
-        marker4: '```python\n(variable)\ndef __call__(a: int) -> int: ...\ndef __call__(a: str) -> str: ...\n```',
+        marker1: '```python\n(variable) foo: Foo\n```\n---\n```python\nfoo = Foo()\n```',
+        marker2: '```python\n(variable) def foo(a: int) -> int\n```\n---\n```python\nfoo = Foo()\n```',
+        marker3: '```python\n(variable) def foo(a: str) -> str\n```\n---\n```python\nfoo = Foo()\n```',
+        marker4:
+            '```python\n(variable)\ndef __call__(a: int) -> int: ...\ndef __call__(a: str) -> str: ...\n```\n---\n```python\nfoo = Foo()\n```',
     });
 });
 
@@ -661,7 +662,7 @@ test('hover on __call__ method', async () => {
 
     state.verifyHoverRanges('markdown', {
         marker1: [
-            '```python\n(variable) foo: Foo\n```',
+            '```python\n(variable) foo: Foo\n```\n---\n```python\nfoo = Foo()\n```',
             { start: { line: 7, character: 0 }, end: { line: 7, character: 3 } },
         ],
         marker1b: [
@@ -669,7 +670,7 @@ test('hover on __call__ method', async () => {
             { start: { line: 7, character: 6 }, end: { line: 7, character: 11 } },
         ],
         marker2: [
-            '```python\n(variable) def foo(a: int) -> int\n```',
+            '```python\n(variable) def foo(a: int) -> int\n```\n---\n```python\nfoo = Foo()\n```',
             { start: { line: 8, character: 0 }, end: { line: 8, character: 3 } },
         ],
         marker2b: null,
@@ -981,13 +982,117 @@ test('hover displays attribute documentation for dataclass converter fields', ()
     const state = parseAndGetTestState(code).state;
     assert.strictEqual(
         getHoverText(state, 'plain'),
-        '```python\n(variable) plain: float\n```\n---\nPlain field documentation.'
+        '```python\n(variable) plain: float\n```\n---\n```python\nplain: float = field(default=0.0)\n```\n---\nPlain field documentation.'
     );
     assert.strictEqual(
         getHoverText(state, 'converted'),
         '```python\n(variable) converted: float\n```\n---\nConverted field documentation.'
     );
 });
+
+test('hover shows the code that gave a variable its value', () => {
+    const code = `
+// @filename: config.py
+//// width = 128  # of a token
+
+// @filename: test.py
+//// from config import width
+////
+//// class Block:
+////     size: int = 4
+////     def __init__(self, n: int):
+////         self.n = n * 2  # doubled
+////
+//// blocks = [Block(1), Block(2)]
+//// block = blocks[1]  # the last
+//// [|/*simple*/block|]
+//// block.[|/*attribute*/n|]
+//// block.[|/*field*/size|]
+//// [|/*imported*/width|]
+////
+//// x = 1
+//// x = 'a'; y = 2
+//// [|/*latest*/x|]
+//// if y:
+////     x = b''
+//// [|/*branches*/x|]
+////
+//// total = 0
+//// for i, b in enumerate(blocks):  # each
+////     total += b.n
+////     [|/*loop*/i|]
+//// [|/*sum*/total|]
+////
+//// with open('f') as f, open('g') as g:
+////     [|/*with*/g|]
+//// if (size := len(blocks)) > 1:
+////     [|/*walrus*/size|]
+//// names = [[|/*comprehension*/b|].n for b in blocks if b]
+////
+//// def f1(p: int):
+////     [|/*param*/p|]
+////     p = p + 1
+////     [|/*reassigned*/p|]
+////     [|/*global*/total|]
+////     long = dict(
+////         a=1,
+////         b=2,
+////     )
+////     [|/*multiline*/long|]
+////     paren = (
+////         p
+////     )
+////     [|/*parens*/paren|]
+////     return [|/*later*/after|]
+////
+//// moved = Block(3)
+//// moved = moved.to(moved=1)
+//// [|/*ownValue*/moved|]
+//// moved = blocks[0].moved
+//// [|/*sameNameAttribute*/moved|]
+////
+//// after = 1
+//// after = 2
+//// only: int
+//// [|/*noValue*/only|]
+//// [|/*definition*/z|] = 3
+//// """ doc """
+`;
+    const expected: Record<string, string | undefined> = {
+        simple: 'block = blocks[1]  # the last',
+        attribute: 'self.n = n * 2  # doubled',
+        field: 'size: int = 4',
+        imported: 'width = 128  # of a token',
+        latest: "x = 'a'",
+        branches: "x = 'a'\nx = b''",
+        loop: 'for i, b in enumerate(blocks):  # each',
+        sum: 'total = 0\ntotal += b.n',
+        with: "with open('f') as f, open('g') as g:",
+        walrus: 'size := len(blocks)',
+        comprehension: 'for b in blocks',
+        param: undefined,
+        reassigned: 'p = p + 1',
+        global: 'total = 0\ntotal += b.n',
+        multiline: 'long = dict(\n    a=1,\n    b=2,\n)',
+        parens: 'paren = (\n    p\n)',
+        later: 'after = 2',
+        ownValue: 'moved = Block(3)\nmoved = moved.to(moved=1)',
+        sameNameAttribute: 'moved = blocks[0].moved',
+        noValue: undefined,
+        definition: 'z = 3',
+    };
+
+    const state = parseAndGetTestState(code, undefined, 'simple').state;
+    const actual = Object.fromEntries(
+        Object.keys(expected).map((name) => [name, getHoverSource(getHoverText(state, name))])
+    );
+    assert.deepStrictEqual(actual, expected);
+});
+
+// The second python block of a hover: the variable's source.
+function getHoverSource(hover: string): string | undefined {
+    return hover.split('```python\n')[2]?.split('\n```')[0];
+}
 
 function getHoverText(state: TestState, markerName: string): string {
     const marker = state.getMarkerByName(markerName);

@@ -20,10 +20,12 @@
 //// named()[[|/*marker6*/|]]
 
 helper.verifyHover('markdown', {
-    marker1: "```python\n(function) def train(lr: float) -> dict[{\n    'weights': list[float],\n    'log': str,\n}]\n```",
-    marker2: "```python\n(variable) run: dict[{\n    'weights': list[float],\n    'log': str,\n}]\n```",
+    marker1:
+        "```python\n(function) def train(lr: float) -> dict[{\n    'weights': list[float],\n    'log': str,\n}]\n```",
+    marker2:
+        "```python\n(variable) run: dict[{\n    'weights': list[float],\n    'log': str,\n}]\n```\n---\n```python\nrun = train(0.1)\n```",
     marker3: '```python\n(key) log: str\n```',
-    marker5: "```python\n(variable) person: dict[{\n    'name': str,\n}]\n```",
+    marker5: "```python\n(variable) person: dict[{\n    'name': str,\n}]\n```\n---\n```python\nperson = named()\n```",
 });
 
 {

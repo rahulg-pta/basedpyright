@@ -59,7 +59,7 @@
     });
 
     helper.verifyHover('markdown', {
-        marker1: "```python\n(variable) core: ModuleDict[{\n    'tau': Linear,\n    'act': ReLU,\n}]\n```",
+        marker1: "```python\n(variable) core: ModuleDict[{\n    'tau': Linear,\n    'act': ReLU,\n}]\n```\n---\n```python\ncore = nn.ModuleDict(dict(tau=nn.Linear(1, 2), act=nn.ReLU())).to(\"cpu\")\n```",
         marker3: '```python\n(key) tau: Linear\n```',
         marker4: null,
     });

@@ -81,6 +81,7 @@ import {
     getTypeForToolTip,
     getWrappedFunctionType,
 } from './tooltipUtils';
+import { getVariableSource } from './variableSource';
 
 export interface HoverTextPart {
     python?: boolean;
@@ -400,7 +401,13 @@ export class HoverProvider {
 
                     if (declarations && declarations.length > 0) {
                         const primaryDeclaration = HoverProvider.getPrimaryDeclaration(declarations);
-                        this._addResultsForDeclaration(parts, primaryDeclaration, infoNode);
+                        this._addResultsForDeclaration(
+                            parts,
+                            primaryDeclaration,
+                            infoNode,
+                            /* isTypedDictKey */ false,
+                            declarations
+                        );
                     } else if (declInfo && declInfo.synthesizedTypes.length > 0) {
                         const nameNode = infoNode;
                         declInfo?.synthesizedTypes.forEach((type) => {
@@ -627,7 +634,8 @@ export class HoverProvider {
         parts: HoverTextPart[],
         declaration: Declaration,
         node: NameNode,
-        isTypedDictKey: boolean = false
+        isTypedDictKey: boolean = false,
+        declarations: Declaration[] = [declaration]
     ): void {
         const resolvedDecl =
             declaration.type === DeclarationType.Alias
@@ -702,6 +710,10 @@ export class HoverProvider {
                 );
 
                 this._addResultsPart(parts, typeText, /* python */ true);
+                // `(type) X = ...` is the definition already.
+                if (!typeText.startsWith('(type) ')) {
+                    this._addVariableSource(parts, node, declaration, declarations, resolvedDecl);
+                }
                 this._addDocumentationPart(parts, node, resolvedDecl);
                 break;
             }
@@ -742,6 +754,8 @@ export class HoverProvider {
                 }
                 this._addResultsPart(parts, '(parameter) ' + node.d.value + this._getTypeText(node), /* python */ true);
                 addParameterResultsPart(this._program.serviceProvider, node, resolvedDecl, this._format, parts);
+                // A parameter given another value in the body.
+                this._addVariableSource(parts, node, declaration, declarations, resolvedDecl);
                 this._addDocumentationPart(parts, node, resolvedDecl);
                 break;
             }
@@ -848,6 +862,28 @@ export class HoverProvider {
 
             default:
                 assertNever(resolvedDecl);
+        }
+    }
+
+    // The code that gave the variable its value: `block = model.blocks[2]`.
+    private _addVariableSource(
+        parts: HoverTextPart[],
+        node: NameNode,
+        declaration: Declaration,
+        declarations: Declaration[],
+        resolvedDecl: Declaration
+    ) {
+        const source = getVariableSource(
+            this._program,
+            this._evaluator,
+            this._fileUri,
+            node,
+            [declaration, ...declarations.filter((decl) => decl !== declaration)],
+            resolvedDecl
+        );
+        if (source) {
+            parts.push({ text: getDocumentationSeparator(parts[parts.length - 1]) });
+            this._addResultsPart(parts, source, /* python */ true);
         }
     }
 

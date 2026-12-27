@@ -16,5 +16,6 @@ helper.verifyHover('markdown', {
     // Not a key: a namespace can't be indexed.
     marker3: null,
     // One attribute per line with no comma, so the lines paste as a class body.
-    marker4: '```python\n(variable) cfg: SimpleNamespace[{\n    host: str\n    port: int\n}]\n```',
+    marker4:
+        '```python\n(variable) cfg: SimpleNamespace[{\n    host: str\n    port: int\n}]\n```\n---\n```python\ncfg = SimpleNamespace(host="h", port=1)\n```',
 });

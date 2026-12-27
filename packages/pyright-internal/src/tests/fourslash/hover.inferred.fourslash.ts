@@ -17,7 +17,7 @@
 ////
 //// [|tw/*marker3*/o|] = return_two()
 helper.verifyHover('markdown', {
-    marker1: '```python\n(variable) one: Unknown | None\n```',
-    marker2: '```python\n(variable) one: Unknown\n```',
-    marker3: '```python\n(variable) two: int\n```',
+    marker1: '```python\n(variable) one: Unknown | None\n```\n---\n```python\none: int | None = return_one()\n```',
+    marker2: '```python\n(variable) one: Unknown\n```\n---\n```python\none: int | None = return_one()\n```',
+    marker3: '```python\n(variable) two: int\n```\n---\n```python\ntwo = return_two()\n```',
 });

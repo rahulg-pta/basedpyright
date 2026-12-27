@@ -25,6 +25,7 @@ import { Uri } from '../common/uri/uri';
 import { UriEx } from '../common/uri/uriUtils';
 import { CompletionProvider } from '../languageService/completionProvider';
 import { DefinitionFilter, DefinitionProvider } from '../languageService/definitionProvider';
+import { HoverProvider } from '../languageService/hoverProvider';
 import { parseTestData } from './harness/fourslash/fourSlashParser';
 import { TestAccessHost } from './harness/testAccessHost';
 import * as host from './harness/testHost';
@@ -734,6 +735,45 @@ async function getCellErrors(code: string, libFiles?: Map<string, string>) {
 
 // libFiles: files to add to the file system (not opened as cells), keyed by their path
 // relative to basePath.
+test('hover shows the code of a variable from a cell above', () => {
+    const code = `
+// @filename: test1.py
+//// block = [1][0]
+//// block = [2][0]  # the last
+
+// @filename: test2.py
+//// other = 1
+
+// @filename: test3.py
+//// [|/*above*/block|]
+//// def f():
+////     return [|/*inFunction*/block|]
+//// block = [|/*before*/block|] + 1
+//// [|/*own*/block|]
+
+// @filename: test4.py
+//// block = 'below'
+    `;
+    const { data, service } = createServiceWithChainedSourceFiles(UriEx.file(normalizeSlashes('/')), code);
+    const getSource = (name: string) => {
+        const marker = data.markerPositions.get(name)!;
+        const lines = service.getParseResults(marker.fileUri)!.tokenizerOutput.lines;
+        const hover = new HoverProvider(
+            service.test_program,
+            marker.fileUri,
+            convertOffsetToPosition(marker.position, lines),
+            MarkupKind.Markdown,
+            CancellationToken.None
+        ).getHover();
+        return (hover!.contents as { value: string }).value.split('```python\n')[2]?.split('\n```')[0];
+    };
+
+    assert.strictEqual(getSource('above'), 'block = [2][0]  # the last');
+    assert.strictEqual(getSource('before'), 'block = [2][0]  # the last');
+    assert.strictEqual(getSource('own'), 'block = block + 1');
+    assert.strictEqual(getSource('inFunction'), 'block = block + 1');
+});
+
 function createServiceWithChainedSourceFiles(basePath: Uri, code: string, libFiles?: Map<string, string>) {
     const fs = createFromFileSystem(host.HOST, /*ignoreCase*/ false, { cwd: basePath.getFilePath() });
     libFiles?.forEach((content, relativePath) => {

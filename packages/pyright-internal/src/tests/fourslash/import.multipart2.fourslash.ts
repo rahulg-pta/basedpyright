@@ -18,5 +18,5 @@
 
 // @ts-ignore
 helper.verifyHover('markdown', {
-    marker: '```python\n(variable) b: int\n```',
+    marker: '```python\n(variable) b: int\n```\n---\n```python\nb = 2\n```',
 });

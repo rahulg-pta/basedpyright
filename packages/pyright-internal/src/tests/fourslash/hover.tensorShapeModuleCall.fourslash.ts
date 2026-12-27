@@ -14,7 +14,7 @@
 //// from .modules.module import Module as Module
 
 // @filename: torch/nn/modules/__init__.pyi
-//// 
+////
 
 // @filename: torch/nn/modules/module.pyi
 //// from collections.abc import Callable
@@ -40,6 +40,8 @@
 // A module being called shows its forward's signature with the shapes, as a variable and as
 // a parameter.
 helper.verifyHover('markdown', {
-    marker1: '```python\n(call) model(Tensor[B, T]) -> Tensor[B, T, V]\n```\n\n\n---\n```python\n(variable) model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
-    marker2: '```python\n(call) model(x) -> Tensor[B, T, V]\n```\n\n\n---\n```python\n(parameter) model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
+    marker1:
+        '```python\n(call) model(Tensor[B, T]) -> Tensor[B, T, V]\n```\n\n\n---\n```python\n(variable) model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```\n---\n```python\nmodel = GPT()\n```',
+    marker2:
+        '```python\n(call) model(x) -> Tensor[B, T, V]\n```\n\n\n---\n```python\n(parameter) model: GPT(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
 });

@@ -86,21 +86,28 @@
 // An attribute being called (self.attn(x)) shows its forward too, with the call's shapes.
 // A layer's parameter shows what its signature takes (Linear(3, 4) takes [..., 3]).
 helper.verifyHover('markdown', {
-    marker1: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```',
-    marker2: '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor[..., 16]\n```',
-    marker3: '```python\n(call) self.attn(Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n\n\n---\n```python\n(variable) attn: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
-    marker4: '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```', // outside a call
+    marker1:
+        '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```\n---\n```python\nlayer = nn.Linear(3, 4)\n```',
+    marker2:
+        '```python\n(variable) mlp: Sequential(input: Tensor[..., 4]) -> Tensor[..., 16]\n```\n---\n```python\nmlp = nn.Sequential(nn.Linear(4, 16), nn.ReLU())\n```',
+    marker3:
+        '```python\n(call) self.attn(Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n\n\n---\n```python\n(variable) attn: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n---\n```python\nself.attn = Attn()\n```',
+    marker4:
+        '```python\n(variable) layer: Linear(input: Tensor[..., 3]) -> Tensor[..., 4]\n```\n---\n```python\nlayer = nn.Linear(3, 4)\n```', // outside a call
     // A union of modules: one line when their calls agree (without the names when those differ),
     // one line per module otherwise.
-    marker5: '```python\n(variable) same: (Attn | AttnB)(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
-    marker6: '```python\n(variable) renamed: (Attn | AttnC)(Tensor[B, T, E]) -> Tensor[B, T, E]\n```',
+    marker5:
+        '```python\n(variable) same: (Attn | AttnB)(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n---\n```python\nsame = Attn() if kind == "a" else AttnB()\n```',
+    marker6:
+        '```python\n(variable) renamed: (Attn | AttnC)(Tensor[B, T, E]) -> Tensor[B, T, E]\n```\n---\n```python\nrenamed = Attn() if kind == "a" else AttnC()\n```',
     marker7:
-        '```python\n(variable) other: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n    | AttnD(x: Tensor[B, T, E], mask: bool = False) -> Tensor[B, T, E]\n```',
+        '```python\n(variable) other: Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]\n    | AttnD(x: Tensor[B, T, E], mask: bool = False) -> Tensor[B, T, E]\n```\n---\n```python\nother = Attn() if kind == "a" else AttnD()\n```',
     // A ModuleList shows its count and its module's call.
-    marker8: '```python\n(variable) heads: ModuleList[n * Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]]\n```',
+    marker8:
+        '```python\n(variable) heads: ModuleList[n * Attn(x: Tensor[B, T, E]) -> Tensor[B, T, E]]\n```\n---\n```python\nheads = nn.ModuleList([Attn() for _ in range(n)])\n```',
     // Several parameters: one per line, as a function's hover lays them out.
     marker9:
-        '```python\n(variable) one: AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]\n```',
+        '```python\n(variable) one: AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]\n```\n---\n```python\none = AttnD()\n```',
     marker10:
-        '```python\n(variable) many: ModuleList[n * AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]]\n```',
+        '```python\n(variable) many: ModuleList[n * AttnD(\n    x: Tensor[B, T, E],\n    mask: bool = False\n) -> Tensor[B, T, E]]\n```\n---\n```python\nmany = nn.ModuleList([AttnD() for _ in range(n)])\n```',
 });
