@@ -1089,6 +1089,53 @@ test('hover shows the code that gave a variable its value', () => {
     assert.deepStrictEqual(actual, expected);
 });
 
+test('hover says which parts of a shape comment are confirmed, to an editor that shows them', () => {
+    const code = `
+// @filename: pyrightconfig.json
+//// { "shapeSeparator": "space" }
+
+// @filename: torch/__init__.pyi
+//// class Tensor: ...
+//// def randn(*size: int) -> Tensor: ...
+
+// @filename: test.py
+//// import torch
+//// def f(n: int, make):
+////     whole = torch.randn(5, 8)  # [5 8] one per t
+////     part = torch.randn(n, 8)  # [rows 8]
+////     none = make()  # [5 8]
+////     plain = torch.randn(5, 8)
+////     [|/*whole*/whole|], [|/*part*/part|], [|/*none*/none|], [|/*plain*/plain|]
+`;
+    const state = parseAndGetTestState(code).state;
+    const getSource = (name: string, showConfirmedShapes: boolean) => {
+        const marker = state.getMarkerByName(name);
+        const position = state.convertOffsetToPosition(marker.fileName, marker.position);
+        const hover = new HoverProvider(
+            state.program,
+            marker.fileUri,
+            position,
+            'markdown',
+            CancellationToken.None,
+            showConfirmedShapes
+        ).getHover();
+        return (hover!.contents as MarkupContent).value.split('\n---\n')[1].replace(/\u00a0/g, '~');
+    };
+
+    // One blank per part, the last part's first: a space for a confirmed one.
+    assert.strictEqual(
+        getSource('whole', true),
+        '```python-confirmed-shapes\nwhole = torch.randn(5, 8)  # [5 8] one per t~~~    \n```'
+    );
+    assert.strictEqual(
+        getSource('part', true),
+        '```python-confirmed-shapes\npart = torch.randn(n, 8)  # [rows 8]~ ~~\n```'
+    );
+    assert.strictEqual(getSource('none', true), '```python\nnone = make()  # [5 8]\n```');
+    assert.strictEqual(getSource('plain', true), '```python\nplain = torch.randn(5, 8)\n```');
+    assert.strictEqual(getSource('whole', false), '```python\nwhole = torch.randn(5, 8)  # [5 8] one per t\n```');
+});
+
 // The second python block of a hover: the variable's source.
 function getHoverSource(hover: string): string | undefined {
     return hover.split('```python\n')[2]?.split('\n```')[0];

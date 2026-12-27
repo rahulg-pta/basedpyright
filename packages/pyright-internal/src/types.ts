@@ -30,6 +30,10 @@ export interface ClientCapabilities {
     // and request a shallow merge, avoiding sending the same data on every item.
     hasCompletionItemDataDefaultCapability: boolean;
     hoverContentFormat: MarkupKind;
+
+    // Whether the editor has the language of hovers whose shape comments say which of their
+    // parts are confirmed (see confirmedShapesLanguage).
+    hoverShowsConfirmedShapes?: boolean;
     completionDocFormat: MarkupKind;
     completionSupportsSnippet: boolean;
     signatureDocFormat: MarkupKind;

@@ -322,6 +322,8 @@ export abstract class RealLanguageServer extends LanguageServerBase {
             return this._getRedundantShapeComments(params, token);
         }
         if (params.command === Commands.shapeChecks) {
+            // An editor that draws confirmed shapes in italics in hovers too says so here.
+            this.client.hoverShowsConfirmedShapes = params.arguments?.[1]?.hover === true;
             return this._getShapeChecks(params, token);
         }
         if (params.command === Commands.fillShapes) {

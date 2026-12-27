@@ -6466,7 +6466,7 @@ function checkPair(pair: CommentPair, text: string | undefined): ShapeCommentChe
 // Every written shape comment of a file, checked: trailing comments on assignments, arguments and
 // returns, `out:` lines and `) -> T:  # [..]` comments. Inferred texts in the project's style.
 export function getShapeCommentChecks(
-    parseTree: ModuleNode,
+    parseTree: ParseNode,
     getType: (node: ExpressionNode) => Type | undefined,
     text: string | undefined,
     separator: ShapeSeparator | undefined

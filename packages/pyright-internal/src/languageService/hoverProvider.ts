@@ -81,10 +81,12 @@ import {
     getTypeForToolTip,
     getWrappedFunctionType,
 } from './tooltipUtils';
-import { getVariableSource } from './variableSource';
+import { confirmedShapesLanguage, getVariableSource } from './variableSource';
 
 export interface HoverTextPart {
     python?: boolean;
+    // The code block's language, when not plain python.
+    language?: string;
     text: string;
 }
 
@@ -102,7 +104,7 @@ export function convertHoverResults(hoverResults: HoverResults | null, format: M
         .map((part) => {
             if (part.python) {
                 if (format === MarkupKind.Markdown) {
-                    return '```python\n' + part.text + '\n```\n';
+                    return '```' + (part.language ?? 'python') + '\n' + part.text + '\n```\n';
                 } else if (format === MarkupKind.PlainText) {
                     return part.text + '\n\n';
                 } else {
@@ -317,7 +319,8 @@ export class HoverProvider {
         private readonly _fileUri: Uri,
         private readonly _position: Position,
         private readonly _format: MarkupKind,
-        private readonly _token: CancellationToken
+        private readonly _token: CancellationToken,
+        private readonly _showConfirmedShapes = false
     ) {
         this._parseResults = this._program.getParseResults(this._fileUri);
         this._sourceMapper = this._program.getSourceMapper(this._fileUri, this._token, /* mapCompiled */ true);
@@ -879,11 +882,16 @@ export class HoverProvider {
             this._fileUri,
             node,
             [declaration, ...declarations.filter((decl) => decl !== declaration)],
-            resolvedDecl
+            resolvedDecl,
+            this._showConfirmedShapes && this._format === MarkupKind.Markdown
         );
         if (source) {
             parts.push({ text: getDocumentationSeparator(parts[parts.length - 1]) });
-            this._addResultsPart(parts, source, /* python */ true);
+            parts.push({
+                python: true,
+                text: source.text,
+                language: source.hasConfirmedShapes ? confirmedShapesLanguage : undefined,
+            });
         }
     }
 

@@ -1104,7 +1104,14 @@ export abstract class LanguageServerBase implements LanguageServerInterface, Dis
         }
 
         return workspace.service.run((program) => {
-            return new HoverProvider(program, uri, params.position, this.client.hoverContentFormat, token).getHover();
+            return new HoverProvider(
+                program,
+                uri,
+                params.position,
+                this.client.hoverContentFormat,
+                token,
+                this.client.hoverShowsConfirmedShapes
+            ).getHover();
         }, token);
     }
 

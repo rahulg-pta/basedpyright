@@ -18,6 +18,7 @@ import {
 import { Declaration, DeclarationType } from '../analyzer/declaration';
 import * as ParseTreeUtils from '../analyzer/parseTreeUtils';
 import { getChildNodes } from '../analyzer/parseTreeWalker';
+import { getShapeCommentChecks } from '../analyzer/tensorShapes';
 import { TypeEvaluator } from '../analyzer/typeEvaluatorTypes';
 import { ProgramView } from '../common/extensibility';
 import { TextRange } from '../common/textRange';
@@ -28,6 +29,19 @@ const maxStatements = 3;
 const maxLines = 8;
 const maxLineLength = 200;
 
+// The language of a code block whose shape comments say which of their parts the fork works out
+// the same way, for an editor that draws those in italics (the grammar is the editor's: rgsk's
+// my-vscode-extension). After such a comment comes one blank per part of it (a bracket, a comma,
+// `np.`, a word), the last part's first: a space for a confirmed part, a no-break space for the
+// others. In this order a grammar can pair each part with its blank.
+export const confirmedShapesLanguage = 'python-confirmed-shapes';
+const commentParts = /np\.|numpy\.|[[\](){},]|[^\s[\](){},]+/g;
+
+export interface VariableSource {
+    text: string;
+    hasConfirmedShapes: boolean;
+}
+
 // The statements that bind the variable as seen at `node`, one after another. `declarations` are
 // the name's own, `resolvedDecl` the variable an imported name stands for.
 export function getVariableSource(
@@ -36,8 +50,9 @@ export function getVariableSource(
     fileUri: Uri,
     node: NameNode,
     declarations: Declaration[],
-    resolvedDecl: Declaration
-): string | undefined {
+    resolvedDecl: Declaration,
+    markConfirmedShapes = false
+): VariableSource | undefined {
     const nodeInfo = AnalyzerNodeInfo.getInfoReader(program);
     let targets: ParseNode[] = [];
     let uri = fileUri;
@@ -93,12 +108,64 @@ export function getVariableSource(
     }
     const statements = [...ranges.values()]
         .sort((a, b) => a.start - b.start)
-        .map((range) => getStatementText(text, range));
+        .slice(-maxStatements)
+        .map((range) => {
+            const lines = getStatementLines(text, range);
+            const confirmed = markConfirmedShapes ? getConfirmedParts(program, evaluator, text, range) : [];
+            return { lines, hasConfirmedShapes: markConfirmedParts(text, range, lines, confirmed) };
+        });
     if (statements.length === 0) {
         return undefined;
     }
-    const shown = statements.slice(-maxStatements);
-    return (shown.length < statements.length ? ['...', ...shown] : shown).join('\n');
+    const lines = statements.flatMap((statement) =>
+        statement.lines.length > maxLines ? [...statement.lines.slice(0, maxLines), '...'] : statement.lines
+    );
+    return {
+        text: (ranges.size > maxStatements ? ['...', ...lines] : lines).join('\n'),
+        hasConfirmedShapes: statements.some((statement) => statement.hasConfirmedShapes),
+    };
+}
+
+// The parts of the statement's shape comments that the editor draws in italics.
+function getConfirmedParts(
+    program: ProgramView,
+    evaluator: TypeEvaluator,
+    text: string,
+    range: BindingRange
+): { start: number; end: number }[] {
+    const separator = program.configOptions.diagnosticRuleSet.shapeSeparator;
+    return (range.nodes ?? [])
+        .flatMap((node) => getShapeCommentChecks(node, (expr) => evaluator.getType(expr), text, separator))
+        .flatMap((check): { start: number; end: number }[] =>
+            check.status === 'confirmed' ? [check] : check.ranges.filter((part) => part.status === 'confirmed')
+        );
+}
+
+// Adds the blanks that say which parts are confirmed (see confirmedShapesLanguage) to the lines
+// with a comment that has some. Whether any has.
+function markConfirmedParts(
+    text: string,
+    range: BindingRange,
+    lines: string[],
+    confirmed: { start: number; end: number }[]
+): boolean {
+    let isAnyMarked = false;
+    const commentStarts = new Set(confirmed.map((part) => text.lastIndexOf('#', part.start)));
+    for (const start of commentStarts) {
+        const comment = /^[^\r\n]*/.exec(text.slice(start))![0].trimEnd();
+        const lineIndex = text.slice(range.start, start).split(/\r\n|\r|\n/).length - 1;
+        // Not one cut off.
+        if (!lines[lineIndex]?.endsWith(comment)) {
+            continue;
+        }
+        const blanks = [...comment.slice(1).matchAll(commentParts)].map((match) => {
+            const offset = start + 1 + match.index;
+            return confirmed.some((part) => part.start <= offset && offset < part.end) ? ' ' : '\u00a0';
+        });
+        lines[lineIndex] += blanks.reverse().join('');
+        isAnyMarked = isAnyMarked || lineIndex < maxLines;
+    }
+    return isAnyMarked;
 }
 
 // The targets of the assignments to a name whose value may still be there at a point of the code.
@@ -184,6 +251,8 @@ interface BindingRange {
     isHeader?: boolean;
     // Part of a statement (`for x in xs` of a comprehension): a comment after it isn't about it.
     isPart?: boolean;
+    // What may have shape comments in it.
+    nodes?: ParseNode[];
 }
 
 // What to show for a name (or attribute) being bound, undefined where the hover says it already
@@ -205,24 +274,30 @@ function getBindingRange(target: ParseNode): BindingRange | undefined {
             case ParseNodeType.Assignment:
                 // a = b = value: the outer assignment has it all.
                 if (node.parent?.nodeType !== ParseNodeType.Assignment) {
-                    return { start, end: TextRange.getEnd(node) };
+                    return { start, end: TextRange.getEnd(node), nodes: [node] };
                 }
                 break;
             case ParseNodeType.AugmentedAssignment:
-                return { start, end: TextRange.getEnd(node) };
+                return { start, end: TextRange.getEnd(node), nodes: [node] };
             case ParseNodeType.AssignmentExpression:
                 return { start: node.d.name.start, end: TextRange.getEnd(node.d.rightExpr), isPart: true };
             case ParseNodeType.ComprehensionFor:
                 return { start, end: TextRange.getEnd(node), isPart: true };
             case ParseNodeType.For:
                 return child === node.d.targetExpr
-                    ? { start, end: TextRange.getEnd(node.d.iterableExpr), isHeader: true }
+                    ? {
+                          start,
+                          end: TextRange.getEnd(node.d.iterableExpr),
+                          isHeader: true,
+                          nodes: [node.d.iterableExpr],
+                      }
                     : undefined;
             case ParseNodeType.With:
                 return {
                     start,
                     end: TextRange.getEnd(node.d.withItems[node.d.withItems.length - 1]),
                     isHeader: true,
+                    nodes: node.d.withItems,
                 };
             case ParseNodeType.Except:
                 return child === node.d.name ? { start, end: TextRange.getEnd(child), isHeader: true } : undefined;
@@ -251,7 +326,7 @@ function getBindingRange(target: ParseNode): BindingRange | undefined {
 }
 
 // The statement as written, without its indentation, with the comment at the end of its line.
-function getStatementText(text: string, range: BindingRange): string {
+function getStatementLines(text: string, range: BindingRange): string[] {
     let end = range.end;
     if (!range.isPart) {
         // The parens around a value may not be part of it.
@@ -269,9 +344,8 @@ function getStatementText(text: string, range: BindingRange): string {
 
     const lineStart = Math.max(text.lastIndexOf('\n', range.start - 1), text.lastIndexOf('\r', range.start - 1)) + 1;
     const indent = /^[ \t]*/.exec(text.slice(lineStart, range.start))![0];
-    const lines = statement
+    return statement
         .split(/\r\n|\r|\n/)
         .map((line, index) => (index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line))
         .map((line) => (line.length > maxLineLength ? line.slice(0, maxLineLength) + '...' : line));
-    return (lines.length > maxLines ? [...lines.slice(0, maxLines), '...'] : lines).join('\n');
 }
