@@ -28,7 +28,6 @@ import { FunctionNode, NameNode, ParseNode, ParseNodeType } from '../parser/pars
 
 const maxStatements = 3;
 const maxLines = 8;
-const maxFunctionLines = 30;
 const maxLineLength = 200;
 
 // The language of a code block whose shape comments say which of their parts the fork works out
@@ -155,19 +154,15 @@ export function getFunctionSource(
     const lines = getStatementLines(text, range);
     const confirmed = markConfirmedShapes ? getConfirmedParts(program, evaluator, text, range) : [];
     const docLines = getDocStringLines(text, node);
-    const docLineCount = docLines ? docLines.end - docLines.start : 0;
-    const hasConfirmedShapes = markConfirmedParts(text, range, lines, confirmed, maxFunctionLines + docLineCount);
+    const hasConfirmedShapes = markConfirmedParts(text, range, lines, confirmed, lines.length);
     if (docLines) {
-        lines.splice(docLines.start, docLineCount);
+        lines.splice(docLines.start, docLines.end - docLines.start);
         // Nothing but a docstring.
         if (node.d.suite.d.statements.length === 1) {
             return undefined;
         }
     }
-    return {
-        text: (lines.length > maxFunctionLines ? [...lines.slice(0, maxFunctionLines), '...'] : lines).join('\n'),
-        hasConfirmedShapes,
-    };
+    return { text: lines.join('\n'), hasConfirmedShapes };
 }
 
 // The lines of the function's code that its docstring takes, with the blank ones after it. Undefined

@@ -1233,7 +1233,7 @@ ${long}
         property: '@property\ndef size(self):\n    return put_z',
         imported: 'def imported(a):  # one\n    return a',
         installed: undefined,
-        long: ['def long():', ...Array.from({ length: 29 }, (_, i) => `    print(${i})`), '...'].join('\n'),
+        long: ['def long():', ...Array.from({ length: 40 }, (_, i) => `    print(${i})`)].join('\n'),
         builtin: undefined,
     };
 
