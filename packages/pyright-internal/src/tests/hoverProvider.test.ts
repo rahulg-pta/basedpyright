@@ -1136,6 +1136,150 @@ test('hover says which parts of a shape comment are confirmed, to an editor that
     assert.strictEqual(getSource('whole', false), '```python\nwhole = torch.randn(5, 8)  # [5 8] one per t\n```');
 });
 
+test('hover shows the code of your own function', () => {
+    const long = Array.from({ length: 40 }, (_, i) => `////     print(${i})`).join('\n');
+    const code = `
+// @filename: helpers.py
+//// def imported(a):  # one
+////     return a
+
+// @filename: site-packages/lib.py
+//// # @library: true
+//// def installed(a):
+////     return a
+
+// @filename: test.py
+//// from functools import cache
+//// from typing import overload
+//// from helpers import imported
+//// from lib import installed
+////
+//// def put_z(new):
+////     # the new z
+////     def hook(module, args, out):
+////         out[0] = new
+////
+////         return out  # changed
+////
+////     return hook  # to register
+////
+//// def documented():
+////     """ Says it.
+////
+////     Twice. """
+////
+////     x = 1
+////
+////     return x
+////
+//// def onlyDoc():
+////     """ Says it. """
+////
+//// def sameLine():
+////     """ Says it. """; return 1
+////
+//// @cache
+//// def cached(n: int):
+////     return (
+////         n
+////     )
+////
+//// @overload
+//// def over(a: int) -> int: ...
+//// @overload
+//// def over(a: str) -> str: ...
+//// def over(a):
+////     return a
+////
+//// class Block:
+////     def run(self):
+////         return 1
+////     @property
+////     def size(self):
+////         return put_z
+////
+//// def twice(): return 1
+//// [|/*first*/twice|]()
+//// def twice(): return 2
+//// [|/*second*/twice|]()
+////
+//// def [|/*definition*/long|]():
+${long}
+////
+//// [|/*nested*/put_z|](1)
+//// [|/*documented*/documented|]()
+//// [|/*onlyDoc*/onlyDoc|]()
+//// [|/*sameLine*/sameLine|]()
+//// [|/*decorated*/cached|](1)
+//// [|/*overloaded*/over|](1)
+//// Block().[|/*method*/run|]()
+//// Block().[|/*property*/size|]
+//// [|/*imported*/imported|](1)
+//// [|/*installed*/installed|](1)
+//// [|/*long*/long|]()
+//// [|/*builtin*/len|]([])
+`;
+    const expected: Record<string, string | undefined> = {
+        first: 'def twice(): return 1',
+        second: 'def twice(): return 2',
+        definition: undefined,
+        nested: 'def put_z(new):\n    # the new z\n    def hook(module, args, out):\n        out[0] = new\n\n        return out  # changed\n\n    return hook  # to register',
+        documented: 'def documented():\n    x = 1\n\n    return x',
+        onlyDoc: undefined,
+        sameLine: 'def sameLine():\n    """ Says it. """; return 1',
+        decorated: '@cache\ndef cached(n: int):\n    return (\n        n\n    )',
+        overloaded: 'def over(a):\n    return a',
+        method: 'def run(self):\n    return 1',
+        property: '@property\ndef size(self):\n    return put_z',
+        imported: 'def imported(a):  # one\n    return a',
+        installed: undefined,
+        long: ['def long():', ...Array.from({ length: 29 }, (_, i) => `    print(${i})`), '...'].join('\n'),
+        builtin: undefined,
+    };
+
+    const state = parseAndGetTestState(code, undefined, 'first').state;
+    const actual = Object.fromEntries(
+        Object.keys(expected).map((name) => [name, getHoverSource(getHoverText(state, name))])
+    );
+    assert.deepStrictEqual(actual, expected);
+});
+
+test('hover says which shapes in the code of a function are confirmed', () => {
+    const code = `
+// @filename: pyrightconfig.json
+//// { "shapeSeparator": "space" }
+
+// @filename: torch/__init__.pyi
+//// class Tensor: ...
+//// def randn(*size: int) -> Tensor: ...
+
+// @filename: test.py
+//// import torch
+//// def f(make):
+////     whole = torch.randn(5, 8)  # [5 8]
+////     none = make()  # [5 8]
+////     return whole
+//// [|/*call*/f|](1)
+`;
+    const state = parseAndGetTestState(code).state;
+    const marker = state.getMarkerByName('call');
+    const hover = new HoverProvider(
+        state.program,
+        marker.fileUri,
+        state.convertOffsetToPosition(marker.fileName, marker.position),
+        'markdown',
+        CancellationToken.None,
+        /* showConfirmedShapes */ true
+    ).getHover();
+    const value = (hover!.contents as MarkupContent).value.replace(/\u00a0/g, '~');
+    assert.ok(
+        value.endsWith(
+            '```python-confirmed-shapes\ndef f(make):\n    whole = torch.randn(5, 8)  # [5 8]    \n    none = make()  # [5 8]\n    return whole\n```'
+        ),
+        value
+    );
+});
+
 // The second python block of a hover: the variable's source.
 function getHoverSource(hover: string): string | undefined {
     return hover.split('```python\n')[2]?.split('\n```')[0];

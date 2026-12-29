@@ -82,6 +82,6 @@
 ////     def length(self, value) -> None: ...
 
 helper.verifyHover('markdown', {
-    getter_docs: '```python\n(property) length: int\n```\n---\nread property doc',
-    setter_docs: '```python\n(property) length: int\n```\n---\nsetter property doc',
+    getter_docs: '```python\n(property) length: int\n```\n---\nread property doc\n\n---\n```python\n@property\ndef length(self):\n    return self._length\n```',
+    setter_docs: '```python\n(property) length: int\n```\n---\nsetter property doc\n\n---\n```python\n@property\ndef length(self):\n    return self._length\n```',
 });

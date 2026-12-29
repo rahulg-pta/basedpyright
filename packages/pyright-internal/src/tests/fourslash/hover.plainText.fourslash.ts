@@ -17,5 +17,5 @@
 helper.verifyHover('plaintext', {
     marker1:
         'class Validator()\n\nThe validator class\n\n.. versionadded:: 2.0\n    This directive shows in plaintext.',
-    marker2: '(method) def is_valid(text: str) -> bool\n\nChecks if the input string is valid.',
+    marker2: '(method) def is_valid(text: str) -> bool\n\nChecks if the input string is valid.\n\n---\ndef is_valid(self, text: str) -> bool:\n    return true',
 });

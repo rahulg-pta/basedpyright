@@ -70,18 +70,18 @@
 
 helper.verifyHover('markdown', {
     // `...` becomes the dims it took; the call line says which.
-    rest: '```python\n(call) lens(Tensor[B, T, D]) -> Tensor[B, T, V]  # ...=[B, T]\n```\n\n\n---\n```python\n(function) def lens(resid: Tensor[..., D]) -> Tensor[..., V]\n```',
+    rest: '```python\n(call) lens(Tensor[B, T, D]) -> Tensor[B, T, V]  # ...=[B, T]\n```\n\n\n---\n```python\n(function) def lens(resid: Tensor[..., D]) -> Tensor[..., V]\n```\n---\n```python\ndef lens(resid: Tensor) -> Tensor:  # [..., V]\n    # resid: [..., D]\n    return resid\n```',
     // Names beat numbers: the result keeps the callee's names, the call line shows what they were bound to.
     // Both are written like keyword arguments, the callee's name first.
-    renamed: '```python\n(call) scores(Tensor[N, 3]) -> Tensor[N, T, V]  # B=N, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
-    bound: '```python\n(call) scores(Tensor[2, 3]) -> Tensor[B, T, V]  # B=2, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```',
+    renamed: '```python\n(call) scores(Tensor[N, 3]) -> Tensor[N, T, V]  # B=N, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```\n---\n```python\ndef scores(idx: Tensor) -> Tensor:  # [B, T, V]\n    # idx: [B, T]\n    return idx\n```',
+    bound: '```python\n(call) scores(Tensor[2, 3]) -> Tensor[B, T, V]  # B=2, T=3\n```\n\n\n---\n```python\n(function) def scores(idx: Tensor[B, T]) -> Tensor[B, T, V]\n```\n---\n```python\ndef scores(idx: Tensor) -> Tensor:  # [B, T, V]\n    # idx: [B, T]\n    return idx\n```',
     method: '```python\n(call) Tensor[C, V].softmax(-1) -> Tensor[C, V]\n```\n\n\n---\n```python\n(method) def softmax(dim: int) -> Tensor\n```',
     flatten: '```python\n(call) Tensor[C, B, T, 1].flatten(1) -> Tensor[C, B*T]\n```\n\n\n---\n```python\n(method) def flatten(start_dim: int = 0, end_dim: int = -1) -> Tensor\n```',
     len: '```python\n(call) len(Tensor long[n, T + 1]) -> n\n```\n\n\n---\n```python\n(function) def len(obj: Sized, /) -> int\n```',
     shape: '```python\n(variable) shape: Size[n, T + 1]\n```',
     plain: '```python\n(method) def softmax(dim: int) -> Tensor\n```',
     own: '```python\n(call) get(Tensor long[n, T + 1]) -> Stats\n```\n\n\n---\n```python\n(function) def get(rows: Tensor) -> Stats\n```',
-    long: '```python\n(call) batches(\n    Tensor long[n, T + 1],\n    batch_size=n_batch_of_rows,\n    block_size=block_of_tokens\n) -> Tensor long[N]\n```\n\n\n---\n```python\n(function) def batches(d: Tensor long[N], *, batch_size: int, block_size: int) -> Tensor long[N]\n```',
+    long: '```python\n(call) batches(\n    Tensor long[n, T + 1],\n    batch_size=n_batch_of_rows,\n    block_size=block_of_tokens\n) -> Tensor long[N]\n```\n\n\n---\n```python\n(function) def batches(d: Tensor long[N], *, batch_size: int, block_size: int) -> Tensor long[N]\n```\n---\n```python\ndef batches(d: Tensor, *, batch_size: int, block_size: int) -> Tensor:\n    # d: long[N]\n    return d\n```',
     // What fills `*size` goes on one line, as `*size` does in the def.
     expand: '```python\n(call) Tensor[C, B, T, 1].expand(\n    n_batch_of_rows, -1, -1, -1, -1\n) -> Tensor[n_batch_of_rows, C, B, T, 1]\n```\n\n\n---\n```python\n(method) def expand(*size: int, implicit: bool = False) -> Tensor\n```',
     // A list written in the call shows its elements' shapes.

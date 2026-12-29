@@ -16,5 +16,5 @@
 
 // @ts-ignore
 helper.verifyHover('markdown', {
-    marker: '```python\n(function) def b() -> None\n```',
+    marker: '```python\n(function) def b() -> None\n```\n---\n```python\ndef b() -> None:\n    pass\n```',
 });

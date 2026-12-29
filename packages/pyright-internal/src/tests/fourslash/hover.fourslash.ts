@@ -16,5 +16,5 @@
 
 helper.verifyHover('markdown', {
     marker1: '```python\nclass Validator()\n```\n---\nThe validator class',
-    marker2: '```python\n(method) def is_valid(text: str) -> bool\n```\n---\nChecks if the input string is valid.',
+    marker2: '```python\n(method) def is_valid(text: str) -> bool\n```\n---\nChecks if the input string is valid.\n\n---\n```python\ndef is_valid(self, text: str) -> bool:\n    return true\n```',
 });

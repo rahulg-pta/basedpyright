@@ -3,6 +3,7 @@
  *
  * The code that gave a variable its value, for its hover: `block = model.blocks[2]`,
  * `for head in range(8):`. Where several assignments may have (an `if`, a loop), all of them.
+ * And a function's own code, for its hover.
  */
 
 import * as AnalyzerNodeInfo from '../analyzer/analyzerNodeInfo';
@@ -23,10 +24,11 @@ import { TypeEvaluator } from '../analyzer/typeEvaluatorTypes';
 import { ProgramView } from '../common/extensibility';
 import { TextRange } from '../common/textRange';
 import { Uri } from '../common/uri/uri';
-import { NameNode, ParseNode, ParseNodeType } from '../parser/parseNodes';
+import { FunctionNode, NameNode, ParseNode, ParseNodeType } from '../parser/parseNodes';
 
 const maxStatements = 3;
 const maxLines = 8;
+const maxFunctionLines = 30;
 const maxLineLength = 200;
 
 // The language of a code block whose shape comments say which of their parts the fork works out
@@ -36,6 +38,9 @@ const maxLineLength = 200;
 // others. In this order a grammar can pair each part with its blank.
 export const confirmedShapesLanguage = 'python-confirmed-shapes';
 const commentParts = /np\.|numpy\.|[[\](){},]|[^\s[\](){},]+/g;
+
+// Installed packages and Python's own modules.
+const libraryPath = /[\\/](?:site-packages|dist-packages|python3\.\d+)[\\/]/i;
 
 export interface VariableSource {
     text: string;
@@ -126,6 +131,67 @@ export function getVariableSource(
     };
 }
 
+// A function's code as written, from its decorators to the comment after its last line, but without
+// its docstring, which the hover shows as text. Undefined for a library's or a stub's.
+export function getFunctionSource(
+    program: ProgramView,
+    evaluator: TypeEvaluator,
+    node: FunctionNode,
+    uri: Uri,
+    markConfirmedShapes = false
+): VariableSource | undefined {
+    if (uri.hasExtension('.pyi') || libraryPath.test(uri.getFilePath())) {
+        return undefined;
+    }
+    // `...` says nothing the signature doesn't.
+    if (ParseTreeUtils.isSuiteEmpty(node.d.suite)) {
+        return undefined;
+    }
+    const text = program.getParseResults(uri)?.text;
+    if (text === undefined) {
+        return undefined;
+    }
+    const range: BindingRange = { start: node.start, end: TextRange.getEnd(node), nodes: [node] };
+    const lines = getStatementLines(text, range);
+    const confirmed = markConfirmedShapes ? getConfirmedParts(program, evaluator, text, range) : [];
+    const docLines = getDocStringLines(text, node);
+    const docLineCount = docLines ? docLines.end - docLines.start : 0;
+    const hasConfirmedShapes = markConfirmedParts(text, range, lines, confirmed, maxFunctionLines + docLineCount);
+    if (docLines) {
+        lines.splice(docLines.start, docLineCount);
+        // Nothing but a docstring.
+        if (node.d.suite.d.statements.length === 1) {
+            return undefined;
+        }
+    }
+    return {
+        text: (lines.length > maxFunctionLines ? [...lines.slice(0, maxFunctionLines), '...'] : lines).join('\n'),
+        hasConfirmedShapes,
+    };
+}
+
+// The lines of the function's code that its docstring takes, with the blank ones after it. Undefined
+// without a docstring, or with other code on its lines.
+function getDocStringLines(text: string, node: FunctionNode): { start: number; end: number } | undefined {
+    const statements = node.d.suite.d.statements;
+    const first = statements[0];
+    if (
+        !ParseTreeUtils.getDocString(statements) ||
+        first.nodeType !== ParseNodeType.StatementList ||
+        first.d.statements.length !== 1
+    ) {
+        return undefined;
+    }
+    const before = text.slice(node.start, first.start);
+    const after = /^[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)*(?=\r|\n|$)/.exec(text.slice(TextRange.getEnd(first)));
+    if (!/[\r\n][ \t]*$/.test(before) || !after) {
+        return undefined;
+    }
+    const countLines = (part: string) => part.split(/\r\n|\r|\n/).length;
+    const start = countLines(before) - 1;
+    return { start, end: start + countLines(text.slice(first.start, TextRange.getEnd(first)) + after[0]) };
+}
+
 // The parts of the statement's shape comments that the editor draws in italics.
 function getConfirmedParts(
     program: ProgramView,
@@ -147,12 +213,17 @@ function markConfirmedParts(
     text: string,
     range: BindingRange,
     lines: string[],
-    confirmed: { start: number; end: number }[]
+    confirmed: { start: number; end: number }[],
+    shownLines = maxLines
 ): boolean {
     let isAnyMarked = false;
     const commentStarts = new Set(confirmed.map((part) => text.lastIndexOf('#', part.start)));
     for (const start of commentStarts) {
         const comment = /^[^\r\n]*/.exec(text.slice(start))![0].trimEnd();
+        // A shape in a docstring has no comment of its own.
+        if (!confirmed.some((part) => part.start >= start && part.end <= start + comment.length)) {
+            continue;
+        }
         const lineIndex = text.slice(range.start, start).split(/\r\n|\r|\n/).length - 1;
         // Not one cut off.
         if (!lines[lineIndex]?.endsWith(comment)) {
@@ -163,7 +234,7 @@ function markConfirmedParts(
             return confirmed.some((part) => part.start <= offset && offset < part.end) ? ' ' : '\u00a0';
         });
         lines[lineIndex] += blanks.reverse().join('');
-        isAnyMarked = isAnyMarked || lineIndex < maxLines;
+        isAnyMarked = isAnyMarked || lineIndex < shownLines;
     }
     return isAnyMarked;
 }

@@ -30,6 +30,7 @@ import { forEachDeclaration, getTypeOfOperatorNode } from '../analyzer/typeResul
 import { convertToInstance, doForEachSubtype, isMaybeDescriptorInstance } from '../analyzer/typeUtils';
 import {
     ClassType,
+    FunctionType,
     Type,
     TypeCategory,
     UnknownType,
@@ -41,6 +42,7 @@ import {
     isFunctionOrOverloaded,
     isInstantiableClass,
     isModule,
+    isOverloaded,
     isParamSpec,
     isTypeVar,
     isUnion,
@@ -81,7 +83,7 @@ import {
     getTypeForToolTip,
     getWrappedFunctionType,
 } from './tooltipUtils';
-import { confirmedShapesLanguage, getVariableSource } from './variableSource';
+import { VariableSource, confirmedShapesLanguage, getFunctionSource, getVariableSource } from './variableSource';
 
 export interface HoverTextPart {
     python?: boolean;
@@ -845,6 +847,7 @@ export class HoverProvider {
 
                 this._addResultsPart(parts, signatureString, /* python */ true);
                 this._addDocumentationPart(parts, node, resolvedDecl);
+                this._addFunctionSource(parts, node, resolvedDecl, declarations, isProperty ? undefined : type);
                 break;
             }
 
@@ -885,6 +888,53 @@ export class HoverProvider {
             resolvedDecl,
             this._showConfirmedShapes && this._format === MarkupKind.Markdown
         );
+        this._addSource(parts, source);
+    }
+
+    // The code of a function of your own, under its docstring.
+    private _addFunctionSource(
+        parts: HoverTextPart[],
+        node: NameNode,
+        resolvedDecl: FunctionDeclaration,
+        declarations: Declaration[],
+        type: Type | undefined
+    ) {
+        // Of several with the name, the one it stands for here.
+        const typeDecl = type && isFunction(type) ? type.shared.declaration : undefined;
+        let decl = resolvedDecl;
+        if ((type && isOverloaded(type)) || (type && isFunction(type) && FunctionType.isOverloaded(type))) {
+            // Of overloads, the implementation: the last.
+            const last = declarations[declarations.length - 1];
+            decl = last.type === DeclarationType.Function ? last : resolvedDecl;
+            const lastType = this._evaluator.getTypeOfFunction(decl.node)?.functionType;
+            if (lastType && FunctionType.isOverloaded(lastType)) {
+                // No implementation: the signature has the overloads already.
+                return;
+            }
+        } else if (
+            // Not a function that a decorator put in its place.
+            typeDecl?.uri.equals(resolvedDecl.uri) &&
+            typeDecl.node.d.name.d.value === resolvedDecl.node.d.name.d.value
+        ) {
+            decl = typeDecl;
+        }
+        // On the def itself the code is there to see.
+        if (node === decl.node.d.name) {
+            return;
+        }
+        this._addSource(
+            parts,
+            getFunctionSource(
+                this._program,
+                this._evaluator,
+                decl.node,
+                decl.uri,
+                this._showConfirmedShapes && this._format === MarkupKind.Markdown
+            )
+        );
+    }
+
+    private _addSource(parts: HoverTextPart[], source: VariableSource | undefined) {
         if (source) {
             parts.push({ text: getDocumentationSeparator(parts[parts.length - 1]) });
             parts.push({

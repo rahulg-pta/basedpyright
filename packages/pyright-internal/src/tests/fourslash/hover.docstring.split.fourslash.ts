@@ -27,9 +27,9 @@
 //// [|/*marker4*/func4|]()
 
 helper.verifyHover('markdown', {
-    marker1: '```python\n(function) def func() -> None\n```\n---\nThis docstring is split.',
-    marker2: '```python\n(function) def func2() -> None\n```',
-    marker3: '```python\n(function) def func3() -> None\n```',
+    marker1: '```python\n(function) def func() -> None\n```\n---\nThis docstring is split.\n\n---\n```python\ndef func():\n    pass\n```',
+    marker2: '```python\n(function) def func2() -> None\n```\n---\n```python\ndef func2():\n    f\'\'\'This docstring \'\'\' \'\'\'is split.\'\'\'\n    pass\n```',
+    marker3: '```python\n(function) def func3() -> None\n```\n---\n```python\ndef func3():\n    \'\'\'This docstring \'\'\' f\'\'\'is split.\'\'\'\n    pass\n```',
     marker4:
         '```python\n(function) def func4(a: int, b: int, c: int) -> None\n```\n---\nArgs:  \n&nbsp;&nbsp;&nbsp;&nbsp;a (int): description  \n&nbsp;&nbsp;&nbsp;&nbsp;b (int|bool): 한국어  \n&nbsp;&nbsp;&nbsp;&nbsp;c (int): description',
 });
