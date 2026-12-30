@@ -1674,11 +1674,12 @@ export function createTypeEvaluator(
             }
         }
 
-        // An argument with a shape comment at its line's end: `stack=torch.stack(parts),  # [C, B, T, E]`.
+        // An argument or a dict entry with a shape comment at its line's end:
+        // `stack=torch.stack(parts),  # [C, B, T, E]`, `'x': saved['x'],  # [B, T]`.
         const argNode = node.parent;
         if (
             (flags & EvalFlags.TypeExpression) === 0 &&
-            argNode?.nodeType === ParseNodeType.Argument &&
+            (argNode?.nodeType === ParseNodeType.Argument || argNode?.nodeType === ParseNodeType.DictionaryKeyEntry) &&
             argNode.d.valueExpr === node &&
             argNode.d.shapeComment &&
             !isShapeMarker(argNode.d.shapeComment)
@@ -19400,11 +19401,11 @@ export function createTypeEvaluator(
         return !ownType.isIncomplete && assignType(valueType, ownType.type);
     }
 
-    // Code flow: the type x['key'] holds after x['key'] = value, as a variable's after
-    // `name = value`: value's own type (the dict's value type only for a value that doesn't fit
+    // Code flow: the type x['key'] (or a SimpleNamespace's x.name) holds after
+    // x['key'] = value, as a variable's after `name = value`: value's own type (the dict's value type only for a value that doesn't fit
     // it on its own), with the line's shape comment applied. Evaluated speculatively, so the
     // value's cached type isn't changed.
-    function getTypeOfDictKeyWrite(node: AssignmentNode, valueType: Type | undefined): Type {
+    function getTypeOfEntryWrite(node: AssignmentNode, valueType: Type | undefined): Type {
         const valueExpr = node.d.rightExpr;
         const expected = valueType && !fitsOnItsOwn(valueExpr, valueType) ? valueType : undefined;
         let type = useSpeculativeMode(
@@ -32396,7 +32397,7 @@ export function createTypeEvaluator(
         getEffectiveTypeOfSymbolForUsage,
         getInferredTypeOfDeclaration,
         getDeclaredTypeForExpression,
-        getTypeOfDictKeyWrite,
+        getTypeOfEntryWrite,
         getDeclaredReturnType,
         getInferredReturnType,
         getBestOverloadForArgs,

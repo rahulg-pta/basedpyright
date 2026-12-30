@@ -562,6 +562,7 @@ test('reportShapeMismatch: a shape comment that disagrees with the code', () => 
         '153: Shape comment "[3, 4]" disagrees with the code: the fork works out np.float64[3, 4] (a numpy array: write np)',
         '154: Shape comment "np[B, T]" disagrees with the code: the fork works out [B, T] (a tensor, not a numpy array)',
         '155: Shape comment "np.uint8[3, 4]" disagrees with the code: the fork works out np.float64[3, 4] (uint8 vs float64)',
+        '166: Shape comment "[B, T, V]" disagrees with the code: the fork works out [B, T] (3 dims vs 2)',
     ]);
 
     // Without a shape style, no shapes and no checks.
@@ -604,6 +605,7 @@ test('reportRedundantShapeComment: a shape comment the fork works out anyway', (
         '61:22-30 Shape comment "[B, T]" can be removed: the shape is worked out without it', // a return's comment
         '66:20-33 Shape comment "[B, T], [T]" can be removed: the shape is worked out without it', // element by element
         '71:25-38 Shape comment "each [B, T]" can be removed: the shape is worked out without it', // (not 75: no x shape; not 80: a marker)
+        '86:25-33 Shape comment "[B, T]" can be removed: the shape is worked out without it', // a dict entry's comment (not 87: no shape)
     ]);
 });
 

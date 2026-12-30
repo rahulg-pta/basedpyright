@@ -156,3 +156,14 @@ def says_np(x: torch.Tensor):
     named = np.zeros((3, 4))  # np[n, 4]
     asked = np.zeros((3, 4))  # [?]
     return a, b, plain, tensor, slip, named, asked
+
+
+# A dict entry's comment is checked, and its marker filled, like an argument's.
+def dict_entries(x: torch.Tensor, saved: dict[str, torch.Tensor]):
+    # x: [B, T]
+    return {
+        "same": x * 2,  # [B, T]
+        "slip": x * 2,  # [B, T, V]
+        "unknown": saved["x"],  # [B, T]
+        "asked": x * 2,  # [?]
+    }

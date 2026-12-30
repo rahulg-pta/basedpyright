@@ -496,7 +496,7 @@ export function getCodeFlowEngine(
                 let assignedType: Type | undefined;
                 const parentNode = targetNode.parent;
                 if (parentNode?.nodeType === ParseNodeType.Assignment && parentNode.d.leftExpr === targetNode) {
-                    assignedType = evaluator.getTypeOfDictKeyWrite(parentNode, getDictValueTypeArg(type));
+                    assignedType = evaluator.getTypeOfEntryWrite(parentNode, getDictValueTypeArg(type));
                 } else if (
                     parentNode?.nodeType === ParseNodeType.AugmentedAssignment &&
                     parentNode.d.destExpr === targetNode
@@ -526,15 +526,12 @@ export function getCodeFlowEngine(
                     return applySimpleNamespaceAttributeWrite(type, nameNode, undefined, /* isDelete */ true);
                 }
 
-                // The assigned value's type, evaluated speculatively as for a dict's index
-                // write (see applyDictIndexWriteForFlowNode).
+                // The assigned value's type, with the line's shape comment, as for a dict's
+                // index write (see applyDictIndexWriteForFlowNode).
                 let assignedType: Type | undefined;
                 const parentNode = targetNode.parent;
                 if (parentNode?.nodeType === ParseNodeType.Assignment && parentNode.d.leftExpr === targetNode) {
-                    const valueExpr = parentNode.d.rightExpr;
-                    assignedType = evaluator.useSpeculativeMode(valueExpr, () =>
-                        evaluator.getTypeOfExpression(valueExpr)
-                    ).type;
+                    assignedType = evaluator.getTypeOfEntryWrite(parentNode, /* valueType */ undefined);
                 } else if (
                     parentNode?.nodeType === ParseNodeType.AugmentedAssignment &&
                     parentNode.d.destExpr === targetNode

@@ -22,6 +22,7 @@ import { TextRange } from '../common/textRange';
 import { Uri } from '../common/uri/uri';
 import { LocAddendum, LocMessage } from '../localization/localize';
 import {
+    ArgumentNode,
     ArgCategory,
     AssertNode,
     AssignmentExpressionNode,
@@ -35,6 +36,7 @@ import {
     ComprehensionIfNode,
     ComprehensionNode,
     DelNode,
+    DictionaryKeyEntryNode,
     DictionaryNode,
     ErrorNode,
     ExceptNode,
@@ -265,6 +267,22 @@ export class Checker extends ParseTreeWalker {
         this._nodeInfo = AnalyzerNodeInfo.createAnalyzerNodeInfoAccessor(nodeInfoReader);
         this._moduleNode = parseResults.parseTree;
         this._fileInfo = this._nodeInfo.getFileInfo(this._moduleNode)!;
+    }
+
+    // An argument's or a dict entry's trailing shape comment the fork works out anyway.
+    private _reportRedundantValueShape(node: ArgumentNode | DictionaryKeyEntryNode) {
+        if (!node.d.shapeComment || !this._reportsRedundantShapes()) {
+            return;
+        }
+        const redundant = getRedundantArgShapeComment(node, (expr) => this._evaluator.getType(expr));
+        if (redundant) {
+            this._evaluator.addDiagnosticForTextRange(
+                this._fileInfo,
+                DiagnosticRule.reportRedundantShapeComment,
+                LocMessage.redundantShapeComment().format({ shape: redundant.shape }),
+                { start: redundant.start, length: redundant.end - redundant.start }
+            );
+        }
     }
 
     // Redundant shape comments are reported only with a shape style: without one, no shapes.
@@ -904,22 +922,7 @@ export class Checker extends ParseTreeWalker {
     }
 
     override visitCall(node: CallNode): boolean {
-        // An argument's trailing shape comment the fork works out anyway.
-        if (this._reportsRedundantShapes()) {
-            node.d.args.forEach((arg) => {
-                const redundant = arg.d.shapeComment
-                    ? getRedundantArgShapeComment(arg, (expr) => this._evaluator.getType(expr))
-                    : undefined;
-                if (redundant) {
-                    this._evaluator.addDiagnosticForTextRange(
-                        this._fileInfo,
-                        DiagnosticRule.reportRedundantShapeComment,
-                        LocMessage.redundantShapeComment().format({ shape: redundant.shape }),
-                        { start: redundant.start, length: redundant.end - redundant.start }
-                    );
-                }
-            });
-        }
+        node.d.args.forEach((arg) => this._reportRedundantValueShape(arg));
 
         this._validateIsInstanceCall(node);
 
@@ -1013,6 +1016,11 @@ export class Checker extends ParseTreeWalker {
     }
 
     override visitDictionary(node: DictionaryNode): boolean {
+        node.d.items.forEach((entry) => {
+            if (entry.nodeType === ParseNodeType.DictionaryKeyEntry) {
+                this._reportRedundantValueShape(entry);
+            }
+        });
         this._validateIllegalDefaultParamInitializer(node);
         return true;
     }

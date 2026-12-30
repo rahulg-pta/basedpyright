@@ -570,3 +570,40 @@ def kept_shapes(x: torch.Tensor, y: torch.Tensor, flag: bool):
     plain: torch.Size = x.shape
     several: list[torch.Size] = [x.shape, y.shape]
     return plain, several
+
+
+# A comment where a namespace or a dict gets a value the checker knows no shape of: the
+# namespace (dict) remembers it, not only a read of the attribute right after.
+def commented_entries(saved: dict[str, Tensor], w: Tensor):
+    # w: [D, K]
+    ns = namespace()
+    ns.x = saved["x"]  # [T, D]
+    reveal_type(ns.x, expected_text="Tensor[T, D]")
+    reveal_type(ns, expected_text="SimpleNamespace[{x: Tensor[T, D]}]")
+    ns.k = ns.x @ w
+    reveal_type(ns, expected_text="SimpleNamespace[{x: Tensor[T, D], k: Tensor[T, K]}]")
+
+    outer = namespace(inner=namespace())
+    outer.inner.x = saved["x"]  # [T, D]
+    reveal_type(outer, expected_text="SimpleNamespace[{inner: SimpleNamespace[{x: Tensor[T, D]}]}]")
+    copy = ns
+    reveal_type(copy.x, expected_text="Tensor[T, D]")
+
+    # A later write replaces it; a marker says nothing.
+    ns.x = saved["y"]
+    reveal_type(ns, expected_text="SimpleNamespace[{x: Tensor, k: Tensor[T, K]}]")
+    ns.x = saved["y"]  # [?]
+    reveal_type(ns, expected_text="SimpleNamespace[{x: Tensor, k: Tensor[T, K]}]")
+
+    # A dict entry's comment, like an argument's: at the end of its own line.
+    d = {
+        "x": saved["x"],  # [T, D]
+        "n": 3,  # [3, 4]
+        "y": saved["y"],
+        "z": saved["z"]  # [T]
+    }
+    reveal_type(d, expected_text="dict[{'x': Tensor[T, D], 'n': int, 'y': Tensor, 'z': Tensor[T]}]")
+    # The statement's comment isn't the last entry's.
+    whole = {"x": saved["x"]}  # {str: [B, T]}
+    reveal_type(whole["x"], expected_text="Tensor[B, T]")
+    return d, whole, copy

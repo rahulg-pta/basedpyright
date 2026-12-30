@@ -4642,6 +4642,14 @@ export class Parser {
                         if (!isFirstEntry) {
                             this._addSyntaxError(LocMessage.comprehensionInDict(), dictEntry);
                         }
+                    } else {
+                        const entryShapeComment = this._getLineEndShapeComment(
+                            keyEntryNode.start + keyEntryNode.length,
+                            /* allowComma */ true
+                        );
+                        if (entryShapeComment) {
+                            keyEntryNode.d.shapeComment = entryShapeComment;
+                        }
                     }
                     dictionaryEntries.push(dictEntry);
                     isDictionary = true;

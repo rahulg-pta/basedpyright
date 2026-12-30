@@ -141,8 +141,12 @@ test('written shape comments are checked dim by dim; [?] markers fill', () => {
         '154 mismatch np[B, T] np:m B:m T:m', // a tensor
         '155 mismatch np.uint8[3, 4] np.:c uint8:m 3:c 4:c',
         '156 partial np[n, 4] np:c n:u 4:c', // an array, whatever n is
+        '165 confirmed [B, T] B:c T:c', // a dict entry's comment
+        '166 mismatch [B, T, V] B:m T:m V:m',
+        '167 unverified [B, T] B:u T:u',
     ]);
     assert.strictEqual(filled[24], '    m = x.mean(-1)  # [B, T]');
     assert.strictEqual(filled[156], '    asked = np.zeros((3, 4))  # np.float64[3, 4]');
+    assert.strictEqual(filled[167], '        "asked": x * 2,  # [B, T]');
     assert.strictEqual(filled[25], '    n = x.mean(-1)  # [B, T] its mean'); // the text after it stays
 });

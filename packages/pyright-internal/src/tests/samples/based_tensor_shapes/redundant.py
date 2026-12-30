@@ -78,3 +78,11 @@ def returns_needed(x: torch.Tensor):
 def returns_marker(x: torch.Tensor):
     # x: [B, T]
     return x.float()  # [?]
+
+
+def dict_entries(x: torch.Tensor, saved: dict[str, torch.Tensor]):
+    # x: [B, T]
+    return {
+        "a": x.float(),  # [B, T]
+        "b": saved["b"],  # [B, T]
+    }

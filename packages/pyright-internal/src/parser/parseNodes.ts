@@ -2339,6 +2339,8 @@ export interface DictionaryKeyEntryNode extends ParseNodeBase<ParseNodeType.Dict
     d: {
         keyExpr: ExpressionNode;
         valueExpr: ExpressionNode;
+        // A shape comment ending the entry's line: `'x': saved['x'],  # [B, T]`.
+        shapeComment?: ShapeComment | undefined;
     };
 }
 

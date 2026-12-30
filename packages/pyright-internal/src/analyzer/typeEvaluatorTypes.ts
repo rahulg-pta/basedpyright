@@ -804,7 +804,7 @@ export interface TypeEvaluator {
     ) => EffectiveTypeResult;
     getInferredTypeOfDeclaration: (symbol: Symbol, decl: Declaration) => Type | undefined;
     getDeclaredTypeForExpression: (expression: ExpressionNode, usage?: EvaluatorUsage) => Type | undefined;
-    getTypeOfDictKeyWrite: (node: AssignmentNode, valueType: Type | undefined) => Type;
+    getTypeOfEntryWrite: (node: AssignmentNode, valueType: Type | undefined) => Type;
     getDeclaredReturnType: (node: FunctionNode) => Type | undefined;
     getInferredReturnType: (type: FunctionType, callSiteInfo?: CallSiteEvaluationInfo) => Type;
     getBestOverloadForArgs: (

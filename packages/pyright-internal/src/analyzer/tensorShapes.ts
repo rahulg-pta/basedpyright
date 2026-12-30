@@ -17,6 +17,7 @@ import {
     CallNode,
     ClassNode,
     ComprehensionNode,
+    DictionaryKeyEntryNode,
     ExpressionNode,
     FunctionNode,
     IndexNode,
@@ -5627,8 +5628,8 @@ function getShapeMarkersInStyle(parseTree: ModuleNode, getType: (node: Expressio
             const offset = node.d.shapeComment.closeBracketOffset - 1;
             markers.push(markerFor(offset, valueTexts(node.d.expr, getType(node.d.expr))));
         }
-        // `stack=torch.stack(parts),  # [?]`: the argument's shape.
-        if (node.nodeType === ParseNodeType.Argument && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
+        // `stack=torch.stack(parts),  # [?]`: the argument's shape (or a dict entry's).
+        if (isCommentedValue(node) && node.d.shapeComment && isShapeMarker(node.d.shapeComment)) {
             const offset = node.d.shapeComment.closeBracketOffset - 1;
             markers.push(markerFor(offset, [specTextOf(getType(node.d.valueExpr))]));
         }
@@ -6017,7 +6018,7 @@ export function getRedundantShapeComments(
                 found.push(redundant);
             }
         }
-        if (node.nodeType === ParseNodeType.Argument) {
+        if (isCommentedValue(node)) {
             const redundant = getRedundantArgShapeComment(node, getType);
             if (redundant) {
                 found.push(redundant);
@@ -6486,7 +6487,7 @@ export function getShapeCommentChecks(
         const visit = (node: ParseNode) => {
             if (node.nodeType === ParseNodeType.Assignment) {
                 add(assignmentPair(node, getType));
-            } else if (node.nodeType === ParseNodeType.Argument) {
+            } else if (isCommentedValue(node)) {
                 add(argPair(node, getType));
             } else if (node.nodeType === ParseNodeType.Return) {
                 add(returnPair(node, getType));
@@ -6533,11 +6534,19 @@ export function applyShapeEdits(text: string, edits: ShapeFill[]): string {
         .reduce((result, edit) => result.slice(0, edit.start) + edit.text + result.slice(edit.end), text);
 }
 
-// An argument's type before its shape comment was applied (`stack=torch.stack(parts),  # [..]`),
-// which the redundant check compares the comment with.
-const unshapedArgTypes = new WeakMap<ArgumentNode, Type>();
+// The nodes whose value takes a shape comment at the end of its line: an argument
+// (`stack=torch.stack(parts),  # [..]`) and a dict entry (`'x': saved['x'],  # [..]`).
+type CommentedValueNode = ArgumentNode | DictionaryKeyEntryNode;
 
-export function recordUnshapedArgType(node: ArgumentNode, type: Type) {
+function isCommentedValue(node: ParseNode | undefined): node is CommentedValueNode {
+    return node?.nodeType === ParseNodeType.Argument || node?.nodeType === ParseNodeType.DictionaryKeyEntry;
+}
+
+// An argument's (or dict entry's) type before its shape comment was applied, which the
+// redundant check compares the comment with.
+const unshapedArgTypes = new WeakMap<CommentedValueNode, Type>();
+
+export function recordUnshapedArgType(node: CommentedValueNode, type: Type) {
     unshapedArgTypes.set(node, type);
 }
 
@@ -6547,7 +6556,7 @@ export function recordUnshapedArgType(node: ArgumentNode, type: Type) {
 export function getTypeBeforeComment(node: ExpressionNode, getType: (node: ExpressionNode) => Type | undefined) {
     const type = getType(node);
     const parent = node.parent;
-    if (parent?.nodeType === ParseNodeType.Argument && parent.d.valueExpr === node && parent.d.shapeComment) {
+    if (isCommentedValue(parent) && parent.d.valueExpr === node && parent.d.shapeComment) {
         return unshapedArgTypes.get(parent) ?? type;
     }
     return type;
@@ -6555,13 +6564,13 @@ export function getTypeBeforeComment(node: ExpressionNode, getType: (node: Expre
 
 // An argument's trailing shape comment the fork works out anyway.
 export function getRedundantArgShapeComment(
-    node: ArgumentNode,
+    node: CommentedValueNode,
     getType: (node: ExpressionNode) => Type | undefined
 ): RedundantShapeComment | undefined {
     return redundantFromPair(argPair(node, getType));
 }
 
-function argPair(node: ArgumentNode, getType: (node: ExpressionNode) => Type | undefined): CommentPair | undefined {
+function argPair(node: CommentedValueNode, getType: (node: ExpressionNode) => Type | undefined): CommentPair | undefined {
     const comment = node.d.shapeComment;
     if (
         !comment ||
@@ -6648,7 +6657,7 @@ export function getShapeStyleMismatches(parseTree: ModuleNode, separator: ShapeS
         const comment =
             node.nodeType === ParseNodeType.Assignment ||
             node.nodeType === ParseNodeType.TypeAnnotation ||
-            node.nodeType === ParseNodeType.Argument ||
+            isCommentedValue(node) ||
             node.nodeType === ParseNodeType.Return ||
             node.nodeType === ParseNodeType.Parameter
                 ? node.d.shapeComment
