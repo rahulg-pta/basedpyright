@@ -349,7 +349,7 @@ test('SimpleNamespace attributes', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.defaultPythonVersion = pythonVersion3_14;
     const analysisResults = typeAnalyzeSampleFiles(['based_simple_namespace.py'], configOptions);
-    validateResults(analysisResults, 6);
+    validateResults(analysisResults, 7);
 });
 
 test('a dict, frozendict or SimpleNamespace inside a return annotation keeps the returned shapes', () => {
@@ -381,6 +381,14 @@ test('torch nn.ModuleDict with literal keys', () => {
     configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_moduledict'));
     const analysisResults = typeAnalyzeSampleFiles(['based_moduledict/sample.py'], configOptions);
     validateResults(analysisResults, 2);
+});
+
+test("torch's untyped internals don't make its tensor returns Any | Tensor", () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_14;
+    configOptions.projectRoot = UriEx.file(resolveSampleFilePath('based_torch_untyped'));
+    const analysisResults = typeAnalyzeSampleFiles(['based_torch_untyped/sample.py'], configOptions);
+    validateResults(analysisResults, 0);
 });
 
 test('calling a torch nn.Module checks the call against its forward', () => {

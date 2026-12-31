@@ -73,3 +73,9 @@ test('a function sees a name from the cells above before the ones below', () => 
         errors: [{ code: DiagnosticRule.reportAssertTypeFailure, line: 2 }],
     });
 });
+
+test('a loop over namespaces gives them its writes, also in later cells', () => {
+    const analysisResults = typeAnalyzeSampleFiles(['notebookNamespaceLoop.ipynb']);
+    tExpect(analysisResults.length).toStrictEqual(2);
+    [0, 1].forEach((cell) => validateResultsButBased(analysisResults[cell], { errors: [] }));
+});

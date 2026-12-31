@@ -59,6 +59,8 @@ import {
 import {
     applySimpleNamespaceAttrCall,
     applySimpleNamespaceAttributeWrite,
+    applyToContainedNamespaces,
+    getLoopOfTarget,
     hasSimpleNamespaceWithKnownEntries,
     isSimpleNamespaceInstance,
 } from './simpleNamespaces';
@@ -961,6 +963,44 @@ export function getCodeFlowEngine(
                                                   targetNode.d.leftExpr,
                                                   applyWrite
                                               );
+                                    }
+                                    return flowTypeResult;
+                                });
+
+                                return setCacheEntry(curFlowNode, narrowedResult?.type, !!narrowedResult?.isIncomplete);
+                            }
+
+                            // Is this a write to (or deletion of) v.name in a loop over
+                            // namespaces that lists the reference, `for v in (x, y):` (or
+                            // over a name bound to such a tuple)? Then x gets it too. And
+                            // if the reference is that name, the namespaces it holds.
+                            const loop =
+                                targetNode.nodeType === ParseNodeType.MemberAccess &&
+                                targetNode.d.leftExpr.nodeType === ParseNodeType.Name &&
+                                (reference.nodeType === ParseNodeType.Name ||
+                                    reference.nodeType === ParseNodeType.MemberAccess)
+                                    ? getLoopOfTarget(targetNode.d.leftExpr, (name) =>
+                                          evaluator
+                                              .lookUpSymbolRecursive(name, name.d.value, /* honorCodeFlow */ false)
+                                              ?.symbol.getDeclarations()
+                                      )
+                                    : undefined;
+                            const isLoopItem = !!loop?.items.some((item) => isMatchingExpression(reference, item));
+                            const isLoopIterable =
+                                !!loop &&
+                                loop.iterable.nodeType === ParseNodeType.Name &&
+                                isMatchingExpression(reference, loop.iterable);
+                            if (isLoopItem || isLoopIterable) {
+                                const narrowedResult = preventRecursion(assignmentFlowNode, () => {
+                                    const flowTypeResult = getTypeFromFlowNode(assignmentFlowNode.antecedent);
+                                    const applyWrite = (type: Type) =>
+                                        hasSimpleNamespaceWithKnownEntries(type)
+                                            ? applySimpleNamespaceWriteForFlowNode(type, assignmentFlowNode)
+                                            : type;
+                                    if (flowTypeResult.type) {
+                                        flowTypeResult.type = isLoopItem
+                                            ? applyWrite(flowTypeResult.type)
+                                            : applyToContainedNamespaces(flowTypeResult.type, applyWrite);
                                     }
                                     return flowTypeResult;
                                 });

@@ -15,12 +15,14 @@
  * which a namespace with matching attributes is assignable to.
  */
 
-import { ArgCategory, CallNode, NameNode, ParseNodeType } from '../parser/parseNodes';
-import { DeclarationType } from './declaration';
+import { ArgCategory, CallNode, ExpressionNode, NameNode, ParseNode, ParseNodeType } from '../parser/parseNodes';
+import { Declaration, DeclarationType } from './declaration';
+import { isNodeContainedWithin } from './parseTreeUtils';
+import { ParseTreeWalker } from './parseTreeWalker';
 import { getEntriesFromArgs, stripLiteralsInTuples } from './frozenDicts';
 import { Arg, TypeEvaluator } from './typeEvaluatorTypes';
 import { ClassType, isClassInstance, Type, UnknownType } from './types';
-import { getProtocolSymbols, lookUpObjectMember, mapSubtypes } from './typeUtils';
+import { getProtocolSymbols, isTupleClass, lookUpObjectMember, mapSubtypes, specializeTupleClass } from './typeUtils';
 
 export function isSimpleNamespaceInstance(type: Type): type is ClassType {
     return isClassInstance(type) && ClassType.isSimpleNamespace(type);
@@ -193,4 +195,148 @@ export function applySimpleNamespaceAttrCall(evaluator: TypeEvaluator, type: Typ
         }
         return ClassType.cloneForKnownEntries(subtype, entries);
     });
+}
+
+// A loop over several namespaces, `for v in (a, b): v.name = ...`, gives each of them
+// the attribute. These are the items a for loop's iterable lists: a non-empty tuple
+// or list literal, or a name bound once, to a tuple literal (`versions = (a, b)`,
+// then `for v in versions:`). Not to a list: it may have been emptied since.
+// getDeclarations gives a name's declarations.
+export function getLoopIterableItems(
+    iterable: ExpressionNode,
+    getDeclarations: (name: NameNode) => Declaration[] | undefined
+): ExpressionNode[] | undefined {
+    if (iterable.nodeType === ParseNodeType.Name) {
+        const declarations = getDeclarations(iterable);
+        if (declarations?.length !== 1 || declarations[0].type !== DeclarationType.Variable) {
+            return undefined;
+        }
+        const declNode = declarations[0].node;
+        const assignment = declNode.parent;
+        if (assignment?.nodeType !== ParseNodeType.Assignment || assignment.d.leftExpr !== declNode) {
+            return undefined;
+        }
+        if (assignment.d.rightExpr.nodeType !== ParseNodeType.Tuple) {
+            return undefined;
+        }
+        iterable = assignment.d.rightExpr;
+    }
+
+    if (iterable.nodeType !== ParseNodeType.Tuple && iterable.nodeType !== ParseNodeType.List) {
+        return undefined;
+    }
+    const items = iterable.d.items;
+    const isPlain = items.every(
+        (item) => item.nodeType !== ParseNodeType.Unpack && item.nodeType !== ParseNodeType.Comprehension
+    );
+    return items.length > 0 && isPlain ? items : undefined;
+}
+
+// For v in a write to v.name: when v is the target of a for loop around the write,
+// over items getLoopIterableItems can list, those items and the loop's iterable
+// (`versions` in `for v in versions:`, whose namespaces get the write too, so a later
+// loop over it sees the attribute). Undefined elsewhere: when
+// the write isn't in the loop's body (or is in a function, lambda or class inside
+// it), and when the loop can break or continue, which can skip the write for some
+// of its items.
+export function getLoopOfTarget(
+    nameNode: NameNode,
+    getDeclarations: (name: NameNode) => Declaration[] | undefined
+): { items: ExpressionNode[]; iterable: ExpressionNode } | undefined {
+    let curNode = nameNode.parent;
+    while (curNode) {
+        if (
+            curNode.nodeType === ParseNodeType.Function ||
+            curNode.nodeType === ParseNodeType.Lambda ||
+            curNode.nodeType === ParseNodeType.Class ||
+            curNode.nodeType === ParseNodeType.Module
+        ) {
+            return undefined;
+        }
+        if (
+            curNode.nodeType === ParseNodeType.For &&
+            curNode.d.targetExpr.nodeType === ParseNodeType.Name &&
+            curNode.d.targetExpr.d.value === nameNode.d.value
+        ) {
+            if (!isNodeContainedWithin(nameNode, curNode.d.forSuite) || canSkipWrite(curNode.d.forSuite)) {
+                return undefined;
+            }
+            const items = getLoopIterableItems(curNode.d.iterableExpr, getDeclarations);
+            return items ? { items, iterable: curNode.d.iterableExpr } : undefined;
+        }
+        curNode = curNode.parent;
+    }
+    return undefined;
+}
+
+// Does the suite have a break or continue of its own loop (not of a loop inside it)?
+function canSkipWrite(node: ParseNode): boolean {
+    let found = false;
+    class BreakFinder extends ParseTreeWalker {
+        override visitBreak(): boolean {
+            found = true;
+            return false;
+        }
+        override visitContinue(): boolean {
+            found = true;
+            return false;
+        }
+        override visitFor(): boolean {
+            return false;
+        }
+        override visitWhile(): boolean {
+            return false;
+        }
+        override visitFunction(): boolean {
+            return false;
+        }
+        override visitLambda(): boolean {
+            return false;
+        }
+        override visitClass(): boolean {
+            return false;
+        }
+    }
+    new BreakFinder().walk(node);
+    return found;
+}
+
+// Applies a change (applyChange, a write to the namespaces in a type) to the
+// namespaces a tuple holds.
+export function applyToContainedNamespaces(type: Type, applyChange: (type: Type) => Type): Type {
+    return mapSubtypes(type, (subtype) => {
+        if (!isClassInstance(subtype)) {
+            return subtype;
+        }
+        if (isTupleClass(subtype) && subtype.priv.tupleTypeArgs) {
+            return specializeTupleClass(
+                subtype,
+                subtype.priv.tupleTypeArgs.map((arg) => ({ ...arg, type: applyChange(arg.type) }))
+            );
+        }
+        return subtype;
+    });
+}
+
+// Whether the type is a tuple that holds namespaces.
+export function hasContainedNamespaces(type: Type): boolean {
+    let found = false;
+    applyToContainedNamespaces(type, (elementType) => {
+        if (hasSimpleNamespaceWithKnownEntries(elementType)) {
+            found = true;
+        }
+        return elementType;
+    });
+    return found;
+}
+
+// The type without the known attributes of the namespaces a tuple holds.
+export function removeContainedNamespaceEntries(type: Type): Type {
+    return applyToContainedNamespaces(type, (elementType) =>
+        mapSubtypes(elementType, (subtype) =>
+            isSimpleNamespaceInstance(subtype) && subtype.priv.knownEntries
+                ? ClassType.cloneForKnownEntries(subtype, undefined)
+                : subtype
+        )
+    );
 }

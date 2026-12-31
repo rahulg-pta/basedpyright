@@ -177,7 +177,12 @@ import {
     getTypeOfIndexedFrozenDict,
     isFrozenDictClass,
 } from './frozenDicts';
-import { applyVarsCall } from './simpleNamespaces';
+import {
+    applyToContainedNamespaces,
+    applyVarsCall,
+    hasContainedNamespaces,
+    removeContainedNamespaceEntries,
+} from './simpleNamespaces';
 import { applyFunctionTransform } from './functionTransform';
 import { createNamedTupleType } from './namedTuples';
 import {
@@ -5999,6 +6004,11 @@ export function createTypeEvaluator(
             return type;
         }
         return mapSubtypes(type, (subtype) => {
+            if (isClassInstance(subtype) && !subtype.priv.knownEntries && hasContainedNamespaces(subtype)) {
+                return applyToContainedNamespaces(subtype, (elementType) =>
+                    markOuterScopeEntries(elementType, recursionCount + 1)
+                );
+            }
             if (!isClassInstance(subtype) || !subtype.priv.knownEntries) {
                 return subtype;
             }
@@ -6013,9 +6023,10 @@ export function createTypeEvaluator(
     }
 
     // Whether the symbol is a dict or ModuleDict variable whose known entries may carry
-    // into another cell or a function.
+    // into another cell or a function, or a namespace, or a tuple of them
+    // (looped over, `for v in versions: v.x = ...`, see getLoopOfTarget).
     function isDictVariable(symbolWithScope: SymbolWithScope, effectiveType: Type): boolean {
-        let hasDict = false;
+        let hasDict = hasContainedNamespaces(effectiveType);
         doForEachSubtype(effectiveType, (subtype) => {
             if (
                 isClassInstance(subtype) &&
@@ -6078,6 +6089,12 @@ export function createTypeEvaluator(
     // dict with a wider value type, see isWidenedDict; or, with allowSubtype, a type
     // assignable to it): only its known entries apply.
     function getDictTypeIfEffective(type: Type, effectiveType: Type, allowSubtype = false): Type | undefined {
+        // A tuple of namespaces: the attributes of its namespaces apply.
+        if (hasContainedNamespaces(type)) {
+            return isTypeSame(removeContainedNamespaceEntries(type), removeContainedNamespaceEntries(effectiveType))
+                ? type
+                : undefined;
+        }
         if (!hasDictWithKnownEntries(type)) {
             return undefined;
         }
@@ -22159,6 +22176,36 @@ export function createTypeEvaluator(
         return awaitableReturnType;
     }
 
+    // In torch's own modules, an inferred return type that mixes Any with tensors (a
+    // Tensor, or a tuple or list of them) is just the tensors. The Any comes from
+    // torch's untyped internals: `return _VF.norm(...)` (missing from _VF.pyi), or
+    // `return handle_torch_function(...)`, the branch for objects that override torch
+    // functions. Without this, x.norm() and x.split(2) would be Any | Tensor.
+    function removeAnyBesideTensors(type: Type, fileInfo: AnalyzerFileInfo): Type {
+        if ((fileInfo.moduleName !== 'torch' && !fileInfo.moduleName.startsWith('torch.')) || !isUnion(type)) {
+            return type;
+        }
+        const isTensorLike = (subtype: Type): boolean => {
+            if (!isClassInstance(subtype)) {
+                return false;
+            }
+            if (ClassType.isTorchTensor(subtype)) {
+                return true;
+            }
+            const elementTypes = isTupleClass(subtype)
+                ? subtype.priv.tupleTypeArgs?.map((arg) => arg.type)
+                : ClassType.isBuiltIn(subtype, 'list')
+                ? subtype.priv.typeArgs
+                : undefined;
+            return !!elementTypes && elementTypes.length > 0 && elementTypes.every(isTensorLike);
+        };
+        const others = type.priv.subtypes.filter((subtype) => !isAnyOrUnknown(subtype));
+        if (others.length === type.priv.subtypes.length || others.length === 0 || !others.every(isTensorLike)) {
+            return type;
+        }
+        return combineTypes(others);
+    }
+
     function inferFunctionReturnType(
         node: FunctionNode,
         isAbstract: boolean,
@@ -22319,7 +22366,7 @@ export function createTypeEvaluator(
                             inferredReturnTypes.push(getNoneType());
                         }
 
-                        inferredReturnType = combineTypes(inferredReturnTypes);
+                        inferredReturnType = removeAnyBesideTensors(combineTypes(inferredReturnTypes), fileInfo);
 
                         // Remove any unbound values since those would generate an exception
                         // before being returned.

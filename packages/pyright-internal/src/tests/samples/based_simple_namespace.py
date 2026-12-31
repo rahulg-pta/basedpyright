@@ -241,3 +241,65 @@ def hide(a: Account) -> Public:
 
 def generic_protocol(b: Box[int]) -> None:
     reveal_type(vars(b), expected_text="dict[{'item': int}]")
+
+
+# A loop over namespaces gives each of them what it writes to the loop variable:
+# over a tuple or list literal, or a name bound once, to one.
+def loop_over_versions() -> None:
+    ours = namespace(name="ours")
+    other = namespace(name="other", size=1)
+    versions = (ours, other)
+    for version in versions:
+        version.losses = [1.0]
+        del version.name
+    reveal_type(ours, expected_text="SimpleNamespace[{losses: list[float]}]")
+    reveal_type(other.losses, expected_text="list[float]")
+
+    a = namespace(name="a")
+    b = namespace(name="b")
+    for v in [a, b]:
+        v.step = 3
+        reveal_type(v, expected_text="SimpleNamespace[{name: str, step: int}]")
+    reveal_type(b, expected_text="SimpleNamespace[{name: str, step: int}]")
+
+    # A later loop over the tuple sees the attribute too.
+    for version in versions:
+        reveal_type(version.losses, expected_text="list[float]")
+    reveal_type(versions, expected_text="tuple[SimpleNamespace[{losses: list[float]}], SimpleNamespace[{size: int, losses: list[float]}]]")
+    # Not over a name bound to a list: it may have been emptied since.
+    pair = [a, b]
+    for v in pair:
+        v.done = True
+    reveal_type(a, expected_text="SimpleNamespace[{name: str, step: int}]")
+
+    # The loop runs at least once, so what it assigns is bound after it.
+    for v in versions:
+        last = 1
+    reveal_type(last, expected_text="Literal[1]")
+
+
+# Not when the loop can skip the write for some of its items (break, continue), or
+# the name may hold another tuple.
+def loop_not_followed() -> None:
+    a = namespace(name="a")
+    b = namespace(name="b")
+    for v in (a, b):
+        v.x = 1
+        break
+    reveal_type(b, expected_text="SimpleNamespace[{name: str}]")
+    # This should generate an error.
+    b.x
+
+    c = namespace(name="c")
+    for v in (c,):
+        if c.name:
+            continue
+        v.x = 1
+    reveal_type(c, expected_text="SimpleNamespace[{name: str}]")
+
+    d = namespace(name="d")
+    pair = (d,)
+    pair = (d, d)
+    for v in pair:
+        v.x = 1
+    reveal_type(d, expected_text="SimpleNamespace[{name: str}]")

@@ -134,6 +134,7 @@ import {
     ScopeType,
     SymbolWithScope,
 } from './scope';
+import { getLoopIterableItems } from './simpleNamespaces';
 import { IPythonMode } from './sourceFile';
 import * as StaticExpressions from './staticExpressions';
 import { Symbol, SymbolFlags, indeterminateSymbolId } from './symbol';
@@ -1464,8 +1465,24 @@ export class Binder extends ParseTreeWalker {
         const preElseLabel = this._createBranchLabel();
         const postForLabel = this._createBranchLabel();
 
-        // Determine if this loop is guaranteed to execute at least once
-        const isGuaranteedToExecute = this._isNonEmptyListOrTupleLiteral(node.d.iterableExpr);
+        // Determine if this loop is guaranteed to execute at least once: over a
+        // non-empty list or tuple literal, or over a name bound once, to one.
+        const loopItems = getLoopIterableItems(node.d.iterableExpr, (name) =>
+            this._currentScope.lookUpSymbolRecursive(name.d.value)?.symbol.getDeclarations()
+        );
+        const isGuaranteedToExecute = this._isNonEmptyListOrTupleLiteral(node.d.iterableExpr) || !!loopItems;
+
+        // A write to v.name in `for v in (a, b):` changes the attributes of a
+        // SimpleNamespace a and b, and of those a name looped over holds (see
+        // getLoopOfTarget), so the code flow analysis of those must see it, also
+        // when they come from another cell.
+        if (loopItems && node.d.targetExpr.nodeType === ParseNodeType.Name) {
+            [...loopItems, node.d.iterableExpr].forEach((item) => {
+                if (isCodeFlowSupportedForReference(item)) {
+                    this._currentScopeCodeFlowExpressions!.add(createKeyForReference(item));
+                }
+            });
+        }
 
         this._addAntecedent(preForLabel, this._currentFlowNode!);
         this._currentFlowNode = preForLabel;
